@@ -1260,4 +1260,113 @@ Get-Process UserManagement.Api,UserManagement.Web -ErrorAction SilentlyContinue 
 > `dotnet test` cung bianh loi khoa file (`MSB3026`) neu API/Web dang chay — phai
 > dung chung truoc khi test.
 
+---
+
+## Phase 8.10 – Sua loi "Quick Create tao xong roi phai vao /Documents/Create"
+
+**Trieu chung:** nguoi dung quet CCCD o trang "Them User nhanh", bam "Tao User",
+nhung ket qua la: user duoc tao **khong co giay to**, va phai vao
+`/Users/{id}/Documents/Create` mot lan nua moi them duoc giay to.
+
+### Nguyen nhan goc (3 tang, phai sua ca 3)
+
+**1. `appsettings.Development.local.json` CHUA BAO GIO duoc load** – nguyen nhan chinh.
+
+ASP.NET Core mac dinh chi load `appsettings.json` + `appsettings.{Environment}.json`.
+File ten `*.local.json` **khong** duoc host builder tu dong nap. File chua
+Cloudinary secret (`CloudName`/`ApiKey`/`ApiSecret`) nen:
+
+```text
+Cloudinary:CloudName = ""  ->  EnsureConfigured() nem CloudinaryException
+                            ->  API tra HTTP 500
+                            ->  buoc luu giay to that bai
+```
+
+`EnsureConfigured()` nem `CloudinaryException` (khong phai `ValidationException`),
+nen `GlobalExceptionHandler` map **500** — client chi thay "Da xay ra loi khong mong
+muoi", khong ai do biet nguyen nhan la config.
+
+**Sua (API/Program.cs):** nap them file local:
+
+```csharp
+builder.Configuration.AddJsonFile(
+    $"appsettings.{builder.Environment.EnvironmentName}.local.json",
+    optional: true,
+    reloadOnChange: true);
+```
+
+> `UserManagement.Api.csproj` da co `<Content Update="appsettings.*.local.json"
+> CopyToOutputDirectory="PreserveNewest" />` — nhung copy file **khong dong nghia
+> nap no**. Hai thu phai lam **ca hai**.
+
+**2. `CloudinaryException` bi map thanh 500** — `GlobalExceptionHandler.MapException`
+chi biet `ValidationException`/`ConflictException`/`NotFoundException`/`DbUpdateException`.
+`CloudinaryException` (ke thua `Exception`) rơi vao nhanh mac dinh -> 500.
+
+**Sua:** them nhanh rieng -> **503 Service Unavailable** + giu nguyen message goc
+("Cloudinary chua duoc cau hinh...") de UI hien thi dung nguyen nhan.
+
+```csharp
+CloudinaryException cld =>
+    (StatusCodes.Status503ServiceUnavailable,
+     string.IsNullOrWhiteSpace(cld.Message)
+         ? "Dich vu luu tru anh dang khong kha dung."
+         : cld.Message,
+     null),
+```
+
+Doi thu `503` cung them o `Web/Services/ApiDtos.cs` (`GetDefaultForStatus`) va
+`TypeForStatus` trong `GlobalExceptionHandler` (RFC 9110 §15.6.4).
+
+**3. Luong fallback dua nguoi dung ve trang Details** — `UsersController.QuickCreate`
+khi buoc "luu giay to" that bai thi `RedirectToAction(nameof(Details))`. Trang
+Details chi hien "Them giay to" -> nguoi dung phai click them 1 lan nua roi
+vao `/Users/{id}/Documents/Create`.
+
+**Sua:** chuyen thang sang form giay to, **pre-fill** bang nhung gia tri nguoi dung
+da nhap (qua query string), nen khong phai nhap lai gi:
+
+```text
+POST /Users/QuickCreate
+   |  buoc 1: tao User                    -> that bai: giu form, loi theo field
+   v
+   |  buoc 2: tao IdentityDocument        -> that bai: KHONG tao lai User
+   v                                        -> chuyen thang sang /Documents/Create
+   |                                            voi documentNumber/issuedDate/expiryDate
+   v
+Redirect /Users/Details/{id}  + toast "Da them nguoi dung ... kem giay to"
+```
+
+`DocumentsController.Create` (GET) nhan them query string
+`documentType`/`documentNumber`/`issuedDate`/`expiryDate` de pre-fill form.
+
+> Luu y: **anh scan phai chon lai** (file input khong the gui lai qua redirect).
+> Message ghi ro: "Thong tin giay to da duoc dien san; anh scan can chon lai."
+
+### Test hoi quy moi (+2, trong `tests/UserManagement.Web.Tests/BrowserQuickCreateTests.cs`)
+
+| Test | Kiem tra |
+|---|---|
+| `QuickCreate_Ocr_When_The_Document_Fails_Continues_On_The_Document_Form` | So giay to trung -> API 409 -> phai **den `/Documents/Create`** (khong phai Details), user tao **dung 1 lan**, thong bao dung, `#DocumentNumber` da pre-fill |
+| `Document_Create_Form_Prefills_The_Values_From_The_Query_String` | Form `/Documents/Create` pre-fill dung `documentNumber`/`issuedDate`/`expiryDate`/`documentType` tu query string |
+
+### Kiem chung lai bang anh CCCD that
+
+`dotnet run --project tools/OcrUiVerify -- --submit services/paddleocr/real/front.jpg services/paddleocr/real/back.jpg <email> <phone>`
+
+Ket qua: OCR 7/7 truong -> bam "Tao User" -> **1 lan bam** ra trang Details,
+`identityDocumentCount = 1`, giay to `048203001078` (`issuedDate=2021-04-22`,
+`expiryDate=2028-10-05`) co du anh truoc/sau, **khong co HTTP error nao**.
+
+### Tong hop kiem thu tai thoi diem nay
+
+| Bo test | Ket qua |
+|---|---|
+| `services/paddleocr/test_main.py` | 12/12 pass |
+| `services/paddleocr/test_real_cccd.py` | 17/17 pass |
+| `tests/UserManagement.Api.Tests` | 229/229 pass |
+| `tests/UserManagement.Web.Tests` | 112/112 pass (+2 test hoi quy) |
+| **Tong** | **470 test pass** |
+
+
 

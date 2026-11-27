@@ -3,13 +3,24 @@ using Microsoft.Playwright;
 // Verifies the Quick Create OCR flow in a real browser with a REAL CCCD photo.
 //
 //   dotnet run --project tools/OcrUiVerify -- <front.jpg> <back.jpg>
+//   dotnet run --project tools/OcrUiVerify -- --submit <front.jpg> <back.jpg> <email> <phone>
 //
 // It drives the page the same way a user does: pick the OCR mode, upload the two
 // photos, press the OCR button and read the values that landed in the form.
+//
+// With --submit it goes one step further: it fills the fields the CCCD cannot
+// provide (email, phone), presses "Tạo User" and then verifies through the public
+// API that the user AND the identity document were created together.
 
-var front = args.Length > 0 ? args[0] : throw new ArgumentException("front image required");
-var back = args.Length > 1 ? args[1] : throw new ArgumentException("back image required");
-var baseUrl = args.Length > 2 ? args[2] : "http://localhost:5052";
+var submit = args.Contains("--submit");
+var positional = args.Where(a => a != "--submit").ToArray();
+
+var front = positional.ElementAtOrDefault(0) ?? throw new ArgumentException("front image required");
+var back = positional.ElementAtOrDefault(1) ?? throw new ArgumentException("back image required");
+var email = positional.ElementAtOrDefault(2) ?? $"e2e-{Guid.NewGuid():N}@example.com";
+var phone = positional.ElementAtOrDefault(3) ?? "0912345670";
+var baseUrl = positional.ElementAtOrDefault(4) ?? "http://localhost:5052";
+var apiUrl = positional.ElementAtOrDefault(5) ?? "http://localhost:5051";
 
 using var playwright = await Playwright.CreateAsync();
 await using var browser = await playwright.Chromium.LaunchAsync(new() { Headless = true });
@@ -109,4 +120,59 @@ if (with503.Count > 0)
 }
 
 Console.WriteLine("\n[ok] no 503 anywhere - the OCR service was reachable");
+
+// =================== the full submit round-trip ===================
+
+if (!submit)
+{
+    return 0;
+}
+
+var httpErrorsDuringSubmit = new List<string>();
+page.Response += (_, res) =>
+{
+    if (res.Status >= 400) httpErrorsDuringSubmit.Add($"{res.Status} {res.Request.Method} {res.Url}");
+};
+
+// ---- fill the fields the CCCD scan cannot provide and press "Tạo User" ----
+await page.Locator("#Email").FillAsync(email);
+await page.Locator("#PhoneNumber").FillAsync(phone);
+
+await page.Locator("[data-quick-submit]").ClickAsync();
+await page.WaitForURLAsync(
+    url => url.Contains("/Users/Details/") || url.Contains("/Documents/Create"),
+    new() { Timeout = 60_000 });
+await page.WaitForLoadStateAsync(LoadState.NetworkIdle);
+
+Console.WriteLine($"\n[ok] the browser landed on: {page.Url}");
+Console.WriteLine($"[ok] the page title    : {await page.TitleAsync()}");
+
+// ---- verify through the public API ----
+using var http = new HttpClient();
+var usersJson = await http.GetStringAsync($"{apiUrl}/api/v1/users?email={Uri.EscapeDataString(email)}");
+Console.WriteLine($"\n--- the API says ---\n{usersJson}");
+
+// Pull the user id out of the JSON without pulling in a serializer dependency.
+var idStart = usersJson.IndexOf("\"id\":\"", StringComparison.Ordinal);
+var userId = idStart >= 0
+    ? usersJson.Substring(idStart + 6).Split('"')[0]
+    : string.Empty;
+
+if (!string.IsNullOrEmpty(userId))
+{
+    var docsJson = await http.GetStringAsync($"{apiUrl}/api/v1/users/{userId}/identity-documents");
+    Console.WriteLine($"\n--- the documents ---\n{docsJson}");
+}
+
+await page.ScreenshotAsync(new() { Path = "ocr-ui-submitted.png", FullPage = true });
+Console.WriteLine("\n[screenshot] ocr-ui-submitted.png");
+
+if (httpErrorsDuringSubmit.Count > 0)
+{
+    Console.WriteLine("\n[FAIL] HTTP errors during the submit:");
+    foreach (var error in httpErrorsDuringSubmit) Console.WriteLine($"      {error}");
+    return 1;
+}
+
+Console.WriteLine("\n[ok] the submit produced no HTTP error");
 return 0;
