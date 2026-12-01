@@ -57,8 +57,12 @@ public class UserService : IUserService
 
         // The repository already excludes the soft-deleted users (the MongoDB
         // equivalent of the EF Core global query filter).
+        //
+        // PHASE 1: `OwnerUserId` narrows the result to a single owner. It is set by
+        // the controller from the authenticated principal, never from the query string,
+        // so a caller cannot widen the scope.
         var (users, totalItems) = await _users.GetPagedAsync(
-            keyword, sortBy, sortOrder, page, pageSize, cancellationToken);
+            keyword, sortBy, sortOrder, page, pageSize, query.OwnerUserId, cancellationToken);
 
         var totalCount = (int)totalItems;
         var totalPages = totalCount == 0 ? 0 : (int)Math.Ceiling(totalCount / (double)pageSize);

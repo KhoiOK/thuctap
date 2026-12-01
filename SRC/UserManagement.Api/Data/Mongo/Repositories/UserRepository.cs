@@ -117,8 +117,28 @@ public sealed class UserRepository : IUserRepository
         int page,
         int pageSize,
         CancellationToken cancellationToken = default)
+        => await GetPagedAsync(keyword, sortBy, sortOrder, page, pageSize, ownerUserId: null, cancellationToken);
+
+    /// <summary>
+    /// The paged listing with an optional owner restriction. When <paramref name="ownerUserId"/>
+    /// is set the result contains ONLY that user's record - the filter is applied in the
+    /// database, so the pagination stays correct.
+    /// </summary>
+    public async Task<(IReadOnlyList<User> Items, long TotalItems)> GetPagedAsync(
+        string? keyword,
+        string sortBy,
+        string sortOrder,
+        int page,
+        int pageSize,
+        Guid? ownerUserId,
+        CancellationToken cancellationToken = default)
     {
         var filter = ActiveFilter;
+
+        if (ownerUserId is { } owner)
+        {
+            filter &= Builders<UserDocument>.Filter.Eq(u => u.Id, owner);
+        }
 
         if (!string.IsNullOrWhiteSpace(keyword))
         {

@@ -1,5 +1,8 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Net.Http.Headers;
+using UserManagement.Api.Auth;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Exceptions;
 using UserManagement.Api.Services;
@@ -9,11 +12,21 @@ namespace UserManagement.Api.Controllers;
 /// <summary>
 /// Identity documents management for a user (API-06 to API-11). All endpoints are nested
 /// under <c>/api/v1/users/{userId}/identity-documents</c> per API-Spec §3.
+///
+/// <para>
+/// <b>Authorization (Phase 1).</b> Every route carries a <c>userId</c>, and the
+/// ownership is checked on EVERY action through
+/// <see cref="AppControllerBase.EnsureCallerOwns(Guid)"/>. The id in the URL is never
+/// trusted on its own - without this check the endpoint URL was a capability: knowing
+/// a user id + a document id was enough to read somebody else's identity scan.
+/// </para>
 /// </summary>
 [ApiController]
 [Route("api/v1/users/{userId:guid}/identity-documents")]
 [Consumes("application/json")]
-public class IdentityDocumentsController : ControllerBase
+[Authorize(Policy = AppPolicies.Authenticated)]
+[EnableRateLimiting(RateLimitPolicies.Api)]
+public class IdentityDocumentsController : AppControllerBase
 {
     private readonly IIdentityDocumentService _service;
     private readonly ILogger<IdentityDocumentsController> _logger;
@@ -32,6 +45,7 @@ public class IdentityDocumentsController : ControllerBase
         [FromRoute] Guid userId,
         CancellationToken cancellationToken)
     {
+        EnsureCallerOwns(userId);
         var docs = await _service.ListAsync(userId, cancellationToken);
         return Ok(docs);
     }
@@ -45,6 +59,7 @@ public class IdentityDocumentsController : ControllerBase
         [FromRoute] Guid documentId,
         CancellationToken cancellationToken)
     {
+        EnsureCallerOwns(userId);
         var doc = await _service.GetByIdAsync(userId, documentId, cancellationToken);
         return Ok(doc);
     }
@@ -52,6 +67,7 @@ public class IdentityDocumentsController : ControllerBase
     /// <summary>API-07: create an identity document with multipart upload.</summary>
     [HttpPost(Name = "CreateIdentityDocument")]
     [Consumes("multipart/form-data")]
+    [EnableRateLimiting(RateLimitPolicies.Upload)]
     [RequestSizeLimit(15_000_000)] // 2x 5MB images + form fields
     [ProducesResponseType(StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -62,6 +78,7 @@ public class IdentityDocumentsController : ControllerBase
         [FromForm] CreateIdentityDocumentRequest request,
         CancellationToken cancellationToken)
     {
+        EnsureCallerOwns(userId);
         var created = await _service.CreateAsync(userId, request, cancellationToken);
         return CreatedAtAction(
             nameof(GetById),
@@ -72,7 +89,8 @@ public class IdentityDocumentsController : ControllerBase
     /// <summary>API-08: replace an identity document's metadata and optionally its images.</summary>
     [HttpPut("{documentId:guid}", Name = "UpdateIdentityDocument")]
     [Consumes("multipart/form-data")]
-    [RequestSizeLimit(15_000_000)]
+    [EnableRateLimiting(RateLimitPolicies.Upload)]
+    [RequestSizeLimit(15_000_000)] // 2x 5MB images + form fields
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -83,6 +101,7 @@ public class IdentityDocumentsController : ControllerBase
         [FromForm] UpdateIdentityDocumentRequest request,
         CancellationToken cancellationToken)
     {
+        EnsureCallerOwns(userId);
         var updated = await _service.UpdateAsync(userId, documentId, request, cancellationToken);
         return Ok(updated);
     }
@@ -96,11 +115,18 @@ public class IdentityDocumentsController : ControllerBase
         [FromRoute] Guid documentId,
         CancellationToken cancellationToken)
     {
+        EnsureCallerOwns(userId);
         await _service.DeleteAsync(userId, documentId, cancellationToken);
         return NoContent();
     }
 
     /// <summary>API-10: stream a document image, with ETag/If-None-Match support (304 Not Modified).</summary>
+    ///
+    /// <para>
+    /// <b>This is the most sensitive endpoint of the API</b> - it serves the identity
+    /// scan itself. The ownership is checked before the image is opened, so knowing the
+    /// URL is not enough.
+    /// </para>
     [HttpGet("{documentId:guid}/images/{side}", Name = "GetIdentityDocumentImage")]
     [Produces("image/jpeg", "image/png")]
     [ProducesResponseType(StatusCodes.Status200OK)]
@@ -116,6 +142,9 @@ public class IdentityDocumentsController : ControllerBase
         {
             return NotFound();
         }
+
+        // The ownership check comes FIRST - before the document is even looked up.
+        EnsureCallerOwns(userId);
 
         var result = await _service.OpenImageAsync(userId, documentId, side, cancellationToken);
         if (result is null)
@@ -160,7 +189,8 @@ public class IdentityDocumentsController : ControllerBase
         }
 
         _logger.LogInformation(
-            "Image access: userId={UserId} documentId={DocumentId} side={Side} ip={RemoteIp} etag={ETag}",
-            userId, documentId, side, remoteIp, etag);
+            "Image access: userId={UserId} documentId={DocumentId} side={Side} ip={RemoteIp} etag={ETag} account={AccountId} role={Role}",
+            userId, documentId, side, remoteIp, etag,
+            User.GetAccountId(), CallerIsAdmin ? AppRoles.Admin : AppRoles.User);
     }
 }

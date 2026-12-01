@@ -1,0 +1,38 @@
+{
+  "variant": "nlmeans_w15",
+  "correct": 16,
+  "expected": 17,
+  "percent": 94.12,
+  "preprocessP50Ms": 163.4,
+  "latencyP50Ms": 3441.1,
+  "perField": {
+    "documentNumber": {
+      "expected": 2,
+      "correct": 2
+    },
+    "fullName": {
+      "expected": 1,
+      "correct": 0
+    },
+    "dateOfBirth": {
+      "expected": 2,
+      "correct": 2
+    },
+    "gender": {
+      "expected": 2,
+      "correct": 2
+    },
+    "issueDate": {
+      "expected": 2,
+      "correct": 2
+    },
+    "expiryDate": {
+      "expected": 7,
+      "correct": 7
+    },
+    "address": {
+      "expected": 1,
+      "correct": 1
+    }
+  }
+}

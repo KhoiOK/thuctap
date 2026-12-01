@@ -1,4 +1,7 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using UserManagement.Api.Auth;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Ocr;
 using UserManagement.Api.Services;
@@ -10,10 +13,18 @@ namespace UserManagement.Api.Controllers;
 /// returns the extracted fields WITHOUT requiring a user and WITHOUT persisting
 /// anything. It backs the "Quick Create" flow, where the form has to be pre-filled
 /// before the user record exists.
+///
+/// <para>
+/// <b>Authorization (Phase 1).</b> The endpoint still requires an authenticated caller:
+/// the OCR engine is the most expensive resource of the system and it must not be
+/// reachable anonymously. The preview creates no user record and no scan, so a regular
+/// user may use it - it only reads the uploaded pixels.
+/// </para>
 /// </summary>
 [ApiController]
 [Route("api/v1/identity-documents/ocr")]
-public class IdentityDocumentsOcrPreviewController : ControllerBase
+[Authorize(Policy = AppPolicies.Authenticated)]
+public class IdentityDocumentsOcrPreviewController : AppControllerBase
 {
     private readonly IOcrService _ocrService;
     private readonly ILogger<IdentityDocumentsOcrPreviewController> _logger;
@@ -31,6 +42,7 @@ public class IdentityDocumentsOcrPreviewController : ControllerBase
     /// </summary>
     [HttpPost("preview", Name = "PreviewIdentityDocumentOcr")]
     [Consumes("multipart/form-data")]
+    [EnableRateLimiting(RateLimitPolicies.Ocr)]
     [RequestSizeLimit(25_000_000)] // 2x 10MB scan images + form fields
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

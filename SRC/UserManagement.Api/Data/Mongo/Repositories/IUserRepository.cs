@@ -56,6 +56,20 @@ public interface IUserRepository
         int pageSize,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// The paged listing with an optional owner restriction (Phase 1). When
+    /// <paramref name="ownerUserId"/> is set, ONLY that user's record is returned - the
+    /// restriction is applied in the database, so the pagination stays correct.
+    /// </summary>
+    Task<(IReadOnlyList<User> Items, long TotalItems)> GetPagedAsync(
+        string? keyword,
+        string sortBy,
+        string sortOrder,
+        int page,
+        int pageSize,
+        Guid? ownerUserId,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Counts the active users.</summary>
     Task<long> CountActiveAsync(CancellationToken cancellationToken = default);
 }

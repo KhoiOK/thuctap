@@ -1,8 +1,52 @@
+# syntax=docker/dockerfile:1
+#
+# The PaddleOCR service - the microservice that reads the pixels of a Vietnamese
+# identity card.
+#
+# The image is built for a CPU-only server with a low RAM budget, so:
+#   - the PaddlePaddle wheel is CPU-only (no CUDA libraries, ~2 GB smaller),
+#   - the model weights are baked into the image, so a container restart does
+#     NOT download them again (see the note on `PADDLE_PDX_MODEL_SOURCE`),
+#   - the thread counts are capped, so the service does not oversubscribe the
+#     CPU of a small server.
+#
+# Build:
+#   docker build -t thuctap-paddleocr services/paddleocr
+#
+# Run (single worker! One engine costs ~400 MB of RAM - see the report):
+#   docker run -p 8100:8100 --cpus=4 --memory=1g thuctap-paddleocr
+
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    # The model weights are baked into the image (see below), so the service
+    # never reaches out to the network at runtime.
+    PADDLE_PDX_MODEL_SOURCE=bos \
+    PADDLE_PDX_CACHE_HOME=/app/.paddlex \
+    # ---- the inference runtime ----
+    # The oneDNN primitive cache is the biggest RAM consumer of the runtime:
+    # the default (10) costs ~791 MB of idle RSS, with 1 it is ~646 MB - and
+    # the scan is FASTER with the small cache as well.
+    OCR_MKLDNN_CACHE_CAPACITY=1 \
+    # The inference may use 4 threads. The default (10) starves the event loop
+    # of the web server, so `/health` was slow while a scan was running.
+    OCR_CPU_THREADS=4 \
+    # The detector resolution. 960/"max" was measured against the golden test
+    # set: the field accuracy is 94.1 % (the library default of 64/"min" gives
+    # 64.7 % and drops the small print of the card).
+    OCR_DET_LIMIT_SIDE_LEN=960 \
+    OCR_DET_LIMIT_TYPE=max \
+    # The backpressure: how many requests may wait for the engine, and how
+    # long a request may wait for its turn.
+    OCR_MAX_PENDING_REQUESTS=2 \
+    OCR_QUEUE_TIMEOUT_SECONDS=120 \
+    # OpenCV / OpenMP must not spawn more threads than the service may use.
+    OMP_NUM_THREADS=4 \
+    OPENBLAS_NUM_THREADS=4 \
+    MKL_NUM_THREADS=4
 
 WORKDIR /app
 
@@ -16,9 +60,46 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
+# ---------------------------------------------------------------------------
+# Bake the model weights into the image.
+#
+# Without this the container downloads ~30 MB of weights on EVERY start, which
+# delays the first request and needs an outbound connection. Downloading them
+# during the build makes the startup deterministic and offline-capable.
+#
+# The models are stored in the cache directory of PaddleX, so the service can
+# find them without any download at runtime.
+# ---------------------------------------------------------------------------
+ENV PADDLE_PDX_MODEL_SOURCE=bos \
+    PADDLE_PDX_CACHE_HOME=/app/.paddlex
+RUN python - <<'PY'
+import os
+from paddleocr import PaddleOCR
+
+# The exact models the service uses (see `_create_engine` in app/main.py):
+#   - the orientation classifier (rotates a sideways card upright)
+#   - the server text detector (the accuracy of the mobile detector is not
+#     enough on a real photo - see the report)
+#   - the Vietnamese recognizer
+PaddleOCR(
+    lang="vi",
+    use_doc_orientation_classify=True,
+    use_doc_unwarping=False,
+    use_textline_orientation=False,
+    text_det_limit_side_len=960,
+    text_det_limit_type="max",
+)
+print("the model weights are baked into the image")
+PY
+
 EXPOSE 8100
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+# The health check asks the service, not the models: `/health` answers in
+# milliseconds even while a scan is running, and it reports whether the
+# models are loaded.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
     CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8100/health', timeout=5).status == 200 else 1)"
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8100"]
+# ONE worker: the engine is loaded per worker, so a second worker would double
+# the RAM for no gain (the engine itself serializes the requests anyway).
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8100", "--workers", "1"]

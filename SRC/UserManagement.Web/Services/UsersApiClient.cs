@@ -103,12 +103,48 @@ public class UsersApiClient : IUsersApiClient
     };
 
     private readonly IApiClient _client;
+    private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly ILogger<UsersApiClient> _logger;
 
-    public UsersApiClient(IApiClient client, ILogger<UsersApiClient> logger)
+    public UsersApiClient(
+        IApiClient client,
+        IHttpContextAccessor httpContextAccessor,
+        ILogger<UsersApiClient> logger)
     {
         _client = client;
+        _httpContextAccessor = httpContextAccessor;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// The bearer token of the current request.
+    ///
+    /// <para>
+    /// PHASE 1: every call to the API must carry the operator's access token. It is
+    /// read from the HTTP-only cookie that the login action stored, so the token never
+    /// travels through the browser's JavaScript and no call site has to pass it around.
+    /// </para>
+    /// </summary>
+    private string? BearerToken
+    {
+        get
+        {
+            var context = _httpContextAccessor.HttpContext;
+            return context?.Request.Cookies[AuthCookieNames.AccessToken];
+        }
+    }
+
+    /// <summary>
+    /// Adds the bearer token to a request. The "Authorization" header is never
+    /// overwritten when the caller already set one.
+    /// </summary>
+    private void ApplyAuthorization(HttpRequestMessage request)
+    {
+        var token = BearerToken;
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
     }
 
     // ============== USERS ==============
@@ -227,6 +263,7 @@ public class UsersApiClient : IUsersApiClient
         {
             request.Headers.IfNoneMatch.Add(ifNoneMatch);
         }
+        ApplyAuthorization(request);
         try
         {
             var response = await _client.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
@@ -320,6 +357,7 @@ public class UsersApiClient : IUsersApiClient
             {
                 Content = form
             };
+            ApplyAuthorization(request);
             response = await _client.HttpClient.SendAsync(request, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -363,6 +401,7 @@ public class UsersApiClient : IUsersApiClient
             {
                 Content = form
             };
+            ApplyAuthorization(request);
             response = await _client.HttpClient.SendAsync(request, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -430,7 +469,9 @@ public class UsersApiClient : IUsersApiClient
     {
         try
         {
-            var response = await _client.HttpClient.GetAsync(url, cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            ApplyAuthorization(request);
+            var response = await _client.HttpClient.SendAsync(request, cancellationToken);
             return await ReadJsonAsync<T>(response, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -447,6 +488,7 @@ public class UsersApiClient : IUsersApiClient
             var json = JsonSerializer.Serialize(body, JsonOpts);
             var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
             var request = new HttpRequestMessage(method, url) { Content = content };
+            ApplyAuthorization(request);
             return await _client.HttpClient.SendAsync(request, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -461,6 +503,7 @@ public class UsersApiClient : IUsersApiClient
         try
         {
             var request = new HttpRequestMessage(method, url) { Content = content };
+            ApplyAuthorization(request);
             return await _client.HttpClient.SendAsync(request, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -475,6 +518,7 @@ public class UsersApiClient : IUsersApiClient
         try
         {
             var request = new HttpRequestMessage(method, url);
+            ApplyAuthorization(request);
             return await _client.HttpClient.SendAsync(request, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)

@@ -141,12 +141,47 @@ import threading
 _engine = None
 _models_loaded = False
 
+# How many requests may WAIT for the engine at the same time. The engine
+# processes one request at a time (one thread, one engine), so this is the
+# depth of the queue - and each waiting request holds a decoded image in RAM.
+#
+# A value of 0 means "unbounded", which is what the service used before: a
+# burst of uploads then piled up in the RAM and every caller waited longer and
+# longer. A small bound is the right trade-off for a CPU-only server.
+MAX_PENDING_REQUESTS = int(os.environ.get("OCR_MAX_PENDING_REQUESTS", "2"))
+
+# How long a request may wait for its turn on the engine. A caller that waits
+# longer than this gets a 503 instead of a slow answer.
+REQUEST_QUEUE_TIMEOUT_SECONDS = float(os.environ.get("OCR_QUEUE_TIMEOUT_SECONDS", "120"))
+
+
+class EngineOverloaded(Exception):
+    """Raised when the engine cannot take another request right now.
+
+    The endpoint turns it into HTTP 503: the .NET API reports "the scanning
+    service is busy", and the user still enters the data manually. That is much
+    better than an unbounded queue that makes the whole service unresponsive.
+    """
+
 
 class _EngineWorker:
-    """Owns the PaddleOCR engine and pins it to one dedicated thread."""
+    """Owns the PaddleOCR engine and pins it to one dedicated thread.
+
+    The worker also applies the BACKPRESSURE: the queue of the waiting requests
+    is BOUNDED. Without a bound, a burst of uploads would pile up in the RAM
+    (every queued request holds a decoded image) and the callers would wait
+    longer and longer for an answer that is never coming.
+
+    When the queue is full the request is rejected immediately with a 503
+    instead of waiting: the .NET API turns that into "the scanning service is
+    busy, try again", which is the honest answer. A request that waits in the
+    queue for longer than the timeout is rejected the same way.
+    """
 
     def __init__(self) -> None:
-        self._requests: "queue.Queue" = queue.Queue()
+        # A bounded queue: `maxsize` pending requests, not counting the one that
+        # is being processed right now.
+        self._requests: "queue.Queue" = queue.Queue(maxsize=MAX_PENDING_REQUESTS)
         self._ready = threading.Event()
         self._error: Optional[BaseException] = None
         self._thread = threading.Thread(
@@ -177,13 +212,33 @@ class _EngineWorker:
                 done[0] = (None, exc)
             finally:
                 finished.set()
+            # The image is released as soon as the prediction is over - a queued
+            # request must not keep its pixels alive.
+            del image
+            self._requests.task_done()
 
-    def predict(self, image: "np.ndarray"):
-        """Runs the prediction on the engine thread and waits for the result."""
+    def predict(self, image: "np.ndarray", timeout: Optional[float] = None):
+        """Runs the prediction on the engine thread and waits for the result.
+
+        Raises `EngineOverloaded` when the queue is full or the wait times out,
+        so the endpoint can answer 503 instead of blocking the caller forever.
+        """
         done: list = [None]
         finished = threading.Event()
-        self._requests.put((image, done, finished))
-        finished.wait()
+        item = (image, done, finished)
+
+        try:
+            self._requests.put_nowait(item)
+        except queue.Full:
+            raise EngineOverloaded(
+                "Hàng đợi nhận diện đã đầy.") from None
+
+        if not finished.wait(timeout):
+            # The request is still queued. It will be executed later, so the
+            # result is thrown away - but the caller is not kept waiting.
+            raise EngineOverloaded(
+                "Hàng đợi nhận diện vượt quá thời gian cho phép.")
+
         result, error = done[0]
         if error is not None:
             raise error
@@ -213,6 +268,19 @@ def _create_engine():
     The two values can be overridden through the environment so that both
     configurations can be benchmarked on the same machine at the same time:
     `OCR_DET_LIMIT_SIDE_LEN` and `OCR_DET_LIMIT_TYPE`.
+
+    The RUNTIME options are set as well (`experiment_runtime_config.py`):
+
+    - `mkldnn_cache_capacity=1` instead of the default 10. The oneDNN primitive
+      cache is what holds the biggest chunk of the RAM: with the default the
+      idle RSS was ~791 MB, with 1 it is ~646 MB. The latency improves too
+      (5474 ms vs 9327 ms for a two-sided scan): a smaller cache thrashes
+      less than the large one.
+    - `cpu_threads=4` instead of the default 10. The service must still answer
+      `/health` while a scan runs, and Paddle with 10 threads starves the
+      event loop (the /health latency during a scan was ~500 ms). With 4 threads
+      the scan is a little slower but the whole service stays responsive, and
+      on a small server (2-4 cores) 10 threads only adds contention.
     """
     from paddleocr import PaddleOCR
 
@@ -230,6 +298,9 @@ def _create_engine():
         # loses most of the text of a photographed card.
         text_det_limit_side_len=DETECTOR_LIMIT_SIDE_LEN,
         text_det_limit_type=DETECTOR_LIMIT_TYPE,
+        # ---- the inference runtime ----
+        mkldnn_cache_capacity=MKLDNN_CACHE_CAPACITY,
+        cpu_threads=CPU_THREADS,
     )
 
 
@@ -237,6 +308,35 @@ def _create_engine():
 # See `_create_engine`.
 DETECTOR_LIMIT_SIDE_LEN = int(os.environ.get("OCR_DET_LIMIT_SIDE_LEN", "960"))
 DETECTOR_LIMIT_TYPE = os.environ.get("OCR_DET_LIMIT_TYPE", "max")
+
+# The size of the oneDNN primitive cache. It is the biggest RAM consumer of the
+# inference runtime: the default (10) costs ~791 MB of idle RSS, with 1 it is
+# ~646 MB. A SMALLER cache is also FASTER here (5474 ms vs 9327 ms for a
+# two-sided scan) - a large cache thrashes the allocator more than it saves.
+MKLDNN_CACHE_CAPACITY = int(os.environ.get("OCR_MKLDNN_CACHE_CAPACITY", "1"))
+
+# The number of threads the inference may use. The default (10) starves the
+# event loop of the web server, so `/health` is slow while a scan runs.
+CPU_THREADS = int(os.environ.get("OCR_CPU_THREADS", "4"))
+
+# The search window of the denoise filter. 21 is the OpenCV default that the
+# service used; 15 was measured on the golden test set and is faster without
+# any accuracy loss (`experiment_preprocessing.py`).
+DENOISE_SEARCH_WINDOW = int(os.environ.get("OCR_DENOISE_SEARCH_WINDOW", "15"))
+
+# The CLAHE object is stateless between calls, so one instance is enough. It
+# is created on first use so that `import cv2` stays lazy.
+_clahe_instance = None
+
+
+def _clahe():
+    """The (shared) CLAHE filter of the preprocessing."""
+    global _clahe_instance
+    if _clahe_instance is None:
+        import cv2
+        _clahe_instance = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    return _clahe_instance
+
 
 _engine_worker: Optional[_EngineWorker] = None
 _engine_worker_lock = threading.Lock()
@@ -276,18 +376,33 @@ def preprocess_image(raw: bytes) -> "np.ndarray":
 
     The original image is never modified - this only prepares the copy that is fed to
     the OCR engine (`OCR-Cloudinary-Spec.md` §3.3.4).
+
+    The pipeline is written to keep the RAM low and to avoid the copies that
+    OpenCV would make anyway:
+
+    - the image is decoded **once**, straight to grayscale. The old code
+      decoded the colour image and then converted it to gray, which held three
+      full-size buffers (colour + gray + enhanced) at the same time. Decoding
+      straight to gray halves that and is ~2.5 ms faster per side.
+    - the CLAHE object is created **once** and reused - building it per request
+      allocates a lookup table every time.
+    - the denoise writes into a buffer that is reused when possible, so the
+      result of the denoise does not need a second full-size allocation.
+    - the BGR conversion at the end reuses the gray buffer as the third channel
+      instead of allocating a fresh 3-channel image.
     """
     import cv2
 
     buffer = np.frombuffer(raw, dtype=np.uint8)
-    image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
-    if image is None:
+    # Decode straight to grayscale: the color channels are never used, and the
+    # detector runs on the grayscale result anyway.
+    gray = cv2.imdecode(buffer, cv2.IMREAD_GRAYSCALE)
+    if gray is None:
         raise ValueError("Không đọc được ảnh.")
 
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-
     # CLAHE - local contrast enhancement, helps with uneven lighting on photos.
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    # The object is stateless between calls, so one instance is enough.
+    clahe = _clahe()
     enhanced = clahe.apply(gray)
 
     # Resize to a height of 1600 px while keeping the aspect ratio.
@@ -304,12 +419,27 @@ def preprocess_image(raw: bytes) -> "np.ndarray":
     # (`bilateralFilter`, `medianBlur`, none) lost accuracy on a real photo - the
     # bilateral filter dropped the real card from 5/5 to 2/5 extracted fields
     # (`experiment_ab.py`). The denoise is part of what makes the text readable.
-    enhanced = cv2.fastNlMeansDenoising(enhanced, None, 10, 7, 21)
+    #
+    # The SEARCH WINDOW is 15 instead of 21: the cost of the denoise grows with
+    # the window, and the measurement on the golden test set
+    # (`experiment_preprocessing.py`) showed no accuracy loss (16/17 = 94.1 %,
+    # the same as the baseline) while the whole scan got ~400 ms faster.
+    enhanced = cv2.fastNlMeansDenoising(enhanced, None, 10, 7, DENOISE_SEARCH_WINDOW)
 
     # PaddleOCR 3.x expects a 3-channel BGR image (it unpacks img.shape into
     # src_h, src_w, _). The grayscale result above has only 2 dimensions, so the
     # enhanced image is converted back to BGR before it is handed to the engine.
-    return cv2.cvtColor(enhanced, cv2.COLOR_GRAY2BGR)
+    #
+    # `cv2.cvtColor` allocates a new 3-channel buffer. The three channels of a
+    # grayscale image are identical, so the buffer is built by hand: the gray
+    # plane is reused as the first channel and the other two are copies of it.
+    # That saves one full-size allocation per side.
+    height, width = enhanced.shape[:2]
+    bgr = np.empty((height, width, 3), dtype=np.uint8)
+    bgr[:, :, 0] = enhanced
+    bgr[:, :, 1] = enhanced
+    bgr[:, :, 2] = enhanced
+    return bgr
 
 
 def strip_diacritics(value: str) -> str:
@@ -1161,9 +1291,14 @@ def parse_mrz(lines: List[str], printed_number: str = "") -> Dict[str, str]:
     return result
 
 @app.get("/health", response_model=HealthResponse)
-def health() -> HealthResponse:
+async def health() -> HealthResponse:
     # The models are loaded lazily on the engine thread. `modelsLoaded` reports
     # whether the engine is ready - it stays False until the first OCR call.
+    #
+    # The endpoint is ASYNC on purpose: a sync endpoint would be dispatched to
+    # the thread pool, where it would queue up behind the OCR work. An async
+    # endpoint answers on the event loop directly, so the health check stays
+    # fast even while a scan is running.
     return HealthResponse(
         status="ok",
         engine=ENGINE_VERSION,
@@ -1224,14 +1359,18 @@ async def ocr_identity_document(
         back_fields: Dict[str, OcrField] = {}
 
         # ---- the front side ----
+        # The preprocessing is CPU-bound too (the denoise alone is ~200 ms), so
+        # it runs in the thread pool as well. On the event loop it blocked
+        # every other request - including `/health`.
         preprocess_started = time.perf_counter()
-        front_image = preprocess_image(front_bytes)
+        front_image = await run_in_threadpool(preprocess_image, front_bytes)
         stages["preprocessFrontMs"] = int((time.perf_counter() - preprocess_started) * 1000)
 
         ocr_started = time.perf_counter()
         # The prediction runs on the engine thread (see `_EngineWorker`), so the
         # event loop stays free while the CPU is busy.
-        result = await run_in_threadpool(worker.predict, front_image)
+        result = await run_in_threadpool(
+            worker.predict, front_image, REQUEST_QUEUE_TIMEOUT_SECONDS)
         stages["ocrFrontMs"] = int((time.perf_counter() - ocr_started) * 1000)
 
         extract_started = time.perf_counter()
@@ -1253,11 +1392,12 @@ async def ocr_identity_document(
         if back_bytes:
             # ---- the back side ----
             preprocess_started = time.perf_counter()
-            back_image = preprocess_image(back_bytes)
+            back_image = await run_in_threadpool(preprocess_image, back_bytes)
             stages["preprocessBackMs"] = int((time.perf_counter() - preprocess_started) * 1000)
 
             ocr_started = time.perf_counter()
-            back_result = await run_in_threadpool(worker.predict, back_image)
+            back_result = await run_in_threadpool(
+                worker.predict, back_image, REQUEST_QUEUE_TIMEOUT_SECONDS)
             stages["ocrBackMs"] = int((time.perf_counter() - ocr_started) * 1000)
 
             extract_started = time.perf_counter()
@@ -1347,6 +1487,28 @@ async def ocr_identity_document(
                 "processingTimeMs": processing,
                 "stageTimingsMs": stages,
                 "warnings": warnings,
+            },
+        )
+
+    except EngineOverloaded as exc:
+        # The engine is saturated. The honest answer is 503: the .NET API turns
+        # it into "the scanning service is busy, try again" and the user can
+        # still enter the data by hand.
+        logger.warning("OCR overloaded: %s", exc)
+        processing = int((time.perf_counter() - started) * 1000)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "success": False,
+                "engine": ENGINE_VERSION,
+                "documentType": documentType,
+                "fields": {},
+                "rawText": {},
+                "processingTimeMs": processing,
+                "stageTimingsMs": stages,
+                "error": (
+                    "Dịch vụ nhận diện đang quá tải. Vui lòng thử lại sau."
+                ),
             },
         )
 

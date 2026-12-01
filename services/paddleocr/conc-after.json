@@ -1,0 +1,98 @@
+{
+  "levels": {
+    "1_0": {
+      "statuses": {
+        "200": 1
+      },
+      "scanP50Ms": 24215.0,
+      "scanP95Ms": 24215.0,
+      "scanMaxMs": 24215.0,
+      "wallMs": 24220.8,
+      "healthP50Ms": 860.7,
+      "healthMaxMs": 3043.3
+    },
+    "1_1": {
+      "statuses": {
+        "200": 1
+      },
+      "scanP50Ms": 27979.7,
+      "scanP95Ms": 27979.7,
+      "scanMaxMs": 27979.7,
+      "wallMs": 27980.7,
+      "healthP50Ms": 533.3,
+      "healthMaxMs": 3162.1
+    },
+    "2_0": {
+      "statuses": {
+        "503": 1,
+        "200": 1
+      },
+      "scanP50Ms": 28336.7,
+      "scanP95Ms": 28336.7,
+      "scanMaxMs": 28336.7,
+      "wallMs": 28344.8,
+      "healthP50Ms": 527.3,
+      "healthMaxMs": 3763.7
+    },
+    "2_1": {
+      "statuses": {
+        "503": 1,
+        "200": 1
+      },
+      "scanP50Ms": 24531.6,
+      "scanP95Ms": 24531.6,
+      "scanMaxMs": 24531.6,
+      "wallMs": 24551.9,
+      "healthP50Ms": 480.5,
+      "healthMaxMs": 2219.1
+    },
+    "3_0": {
+      "statuses": {
+        "503": 2,
+        "200": 1
+      },
+      "scanP50Ms": 3056.5,
+      "scanP95Ms": 22272.2,
+      "scanMaxMs": 22272.2,
+      "wallMs": 22275.6,
+      "healthP50Ms": 430.2,
+      "healthMaxMs": 2104.7
+    },
+    "3_1": {
+      "statuses": {
+        "503": 2,
+        "200": 1
+      },
+      "scanP50Ms": 2971.5,
+      "scanP95Ms": 23176.5,
+      "scanMaxMs": 23176.5,
+      "wallMs": 23182.8,
+      "healthP50Ms": 448.4,
+      "healthMaxMs": 2103.2
+    },
+    "5_0": {
+      "statuses": {
+        "503": 4,
+        "200": 1
+      },
+      "scanP50Ms": 3398.0,
+      "scanP95Ms": 19375.7,
+      "scanMaxMs": 19375.7,
+      "wallMs": 19393.7,
+      "healthP50Ms": 684.4,
+      "healthMaxMs": 3102.3
+    },
+    "5_1": {
+      "statuses": {
+        "503": 2,
+        "200": 3
+      },
+      "scanP50Ms": 17132.2,
+      "scanP95Ms": 25159.5,
+      "scanMaxMs": 25159.5,
+      "wallMs": 25161.0,
+      "healthP50Ms": 417.5,
+      "healthMaxMs": 2962.2
+    }
+  }
+}

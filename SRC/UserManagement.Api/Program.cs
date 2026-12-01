@@ -1,7 +1,11 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using MongoDB.Driver;
+using System.Threading.RateLimiting;
+using UserManagement.Api.Auth;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.FileStorage;
@@ -79,6 +83,17 @@ var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
     .Get<string[]>() ?? Array.Empty<string>();
 
+// `AllowCredentials` may NOT be combined with a wildcard origin: the browser rejects
+// such a policy and the API would silently stop accepting the frontend's requests. The
+// application refuses to start instead of failing later at runtime.
+if (allowedOrigins.Any(origin => origin is "*" or "null" or ""))
+{
+    throw new InvalidOperationException(
+        "Cors:AllowedOrigins must contain explicit origins. A wildcard ('*') cannot be " +
+        "combined with AllowCredentials(). Set the real frontend origin, e.g. " +
+        "https://your-domain.com");
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
@@ -151,6 +166,7 @@ builder.Services.AddSingleton<MongoIndexInitializer>();
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IIdentityDocumentRepository, IdentityDocumentRepository>();
 builder.Services.AddScoped<IOcrExtractionResultRepository, OcrExtractionResultRepository>();
+builder.Services.AddScoped<IAccountRepository, AccountRepository>();
 
 // Domain services
 builder.Services.AddSingleton(TimeProvider.System);
@@ -159,6 +175,68 @@ builder.Services.AddScoped<IIdentityDocumentService, IdentityDocumentService>();
 builder.Services.AddScoped<IOcrService, OcrService>();
 builder.Services.AddSingleton<ImageValidator>();
 builder.Services.AddSingleton<OcrNormalizer>();
+
+// ---------------------------------------------------------------------------
+// Authentication and authorization (Phase 1).
+//
+// EVERY endpoint except /health and the login/refresh/logout calls requires a
+// bearer token. The token is a JWT signed with HS256; the signing key comes from
+// the configuration (environment variable / secret store) and the application
+// refuses to start when it is missing or shorter than 256 bit.
+//
+// The accounts live in their own collection, separate from the `users` collection:
+// a login account is a credential, a user record is the managed person.
+// ---------------------------------------------------------------------------
+builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
+
+var authOptions = builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
+
+if (string.IsNullOrWhiteSpace(authOptions.JwtSigningKey))
+{
+    throw new InvalidOperationException(
+        "The JWT signing key is not configured. Set the environment variable " +
+        "'Auth__JwtSigningKey' (or the configuration key 'Auth:JwtSigningKey') to a random " +
+        "value of at least 32 characters. Generate one with: " +
+        "dotnet user-secrets set 'Auth:JwtSigningKey' \"<value>\"");
+}
+
+if (authOptions.JwtSigningKey.Length < 32)
+{
+    throw new InvalidOperationException(
+        $"The JWT signing key is too short ({authOptions.JwtSigningKey.Length} characters). " +
+        "At least 32 characters are required for HS256.");
+}
+
+builder.Services
+    .AddAuthentication(JwtBearerOptions.SchemeName)
+    .AddScheme<JwtBearerOptions, JwtBearerHandler>(JwtBearerOptions.SchemeName, _ => { });
+
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy(AppPolicies.Authenticated, policy =>
+        policy.RequireAuthenticatedUser());
+
+    options.AddPolicy(AppPolicies.AdminOnly, policy =>
+        policy.RequireAuthenticatedUser().RequireRole(AppRoles.Admin));
+
+    options.AddPolicy(AppPolicies.OwnResource, policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.AddRequirements(new OwnershipRequirement());
+    });
+});
+
+builder.Services.AddSingleton<IAuthorizationHandler, OwnershipAuthorizationHandler>();
+builder.Services.AddSingleton<IPasswordService, PasswordServiceAdapter>();
+builder.Services.AddSingleton<ITokenService, TokenService>();
+builder.Services.AddScoped<IAuthService, AuthService>();
+
+// A failed authorization must answer with a ProblemDetails body (RFC 7807) instead of
+// the bare 401/403 that ASP.NET Core produces by default - the frontend needs to tell
+// "not logged in" from "not allowed".
+builder.Services.AddSingleton<
+    Microsoft.AspNetCore.Authorization.IAuthorizationMiddlewareResultHandler,
+    AuthorizationFailureHandler>();
 
 // Background job that removes the temporary OCR images after they expire (BR-15).
 builder.Services.AddHostedService<OcrCleanupService>();
@@ -177,6 +255,71 @@ builder.Services.Configure<FormOptions>(options =>
 
 builder.Services.AddHttpContextAccessor();
 
+// ---------------------------------------------------------------------------
+// Rate limiting (Phase 1).
+//
+// The OCR endpoints are the expensive ones: a single scan occupies a CPU-bound
+// worker for several seconds, so an unbounded number of concurrent scans is a
+// denial-of-service amplifier. The limits are per client IP and per policy.
+//
+// The values are configuration-driven so a deployment can loosen them without a
+// rebuild:
+//   RateLimiting:LoginPerMinute   - login attempts (default 10)
+//   RateLimiting:ApiPerMinute     - the regular API (default 240)
+//   RateLimiting:UploadPerMinute  - multipart uploads (default 60)
+//   RateLimiting:OcrPerMinute     - OCR scan/preview (default 20)
+// ---------------------------------------------------------------------------
+var rateLimits = builder.Configuration.GetSection("RateLimiting").Get<RateLimitOptions>() ?? new RateLimitOptions();
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    // ---- login: strict, and it counts the failed attempts too ----
+    options.AddPolicy(RateLimitPolicies.Login, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = rateLimits.LoginPerMinute,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    // ---- the regular API ----
+    options.AddPolicy(RateLimitPolicies.Api, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = rateLimits.ApiPerMinute,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    // ---- multipart uploads (identity documents) ----
+    options.AddPolicy(RateLimitPolicies.Upload, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = rateLimits.UploadPerMinute,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    // ---- OCR: the most expensive operation ----
+    options.AddPolicy(RateLimitPolicies.Ocr, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = rateLimits.OcrPerMinute,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+});
+
 // Global exception handler (RFC 7807 ProblemDetails, no stack trace leak).
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
@@ -191,21 +334,41 @@ var app = builder.Build();
 // ---------------------------------------------------------------------------
 // Create the indexes on startup. The operation is idempotent (createIndex is a
 // no-op when the index already exists), so it is safe to run on every boot.
-// A failure is logged but does NOT stop the application: the API must still start
-// so the operators can connect to the server and fix the problem.
+//
+// PHASE 2 CHANGE: a REQUIRED index (a unique index that enforces a business rule)
+// must exist before the application accepts traffic. When one is missing the
+// application still starts - the operators need /health to diagnose it - but the
+// readiness probe reports "not ready", so the deployment platform does not route
+// traffic to it.
 // ---------------------------------------------------------------------------
+var indexHealth = new IndexHealthReport();
 try
 {
     var indexOptions = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MongoDbOptions>>().Value;
     if (indexOptions.EnsureIndexesOnStartup)
     {
         var indexInitializer = app.Services.GetRequiredService<MongoIndexInitializer>();
-        await indexInitializer.InitializeAsync();
+        indexHealth = await indexInitializer.InitializeAsync();
     }
 }
 catch (Exception ex)
 {
     app.Logger.LogError(ex, "Could not create the MongoDB indexes. The application continues, but the uniqueness rules may not be enforced.");
+    indexHealth.MarkFailed(ex.Message);
+}
+
+// The bootstrap administrator - created only when the account collection is empty.
+try
+{
+    using (var scope = app.Services.CreateScope())
+    {
+        var authService = scope.ServiceProvider.GetRequiredService<IAuthService>();
+        await authService.EnsureBootstrapAdminAsync();
+    }
+}
+catch (Exception ex)
+{
+    app.Logger.LogError(ex, "Could not create the bootstrap administrator account.");
 }
 
 if (app.Environment.IsDevelopment())
@@ -222,12 +385,72 @@ app.UseExceptionHandler();
 app.UseHttpsRedirection();
 app.UseRouting();
 app.UseCors();
+
+// The rate limiter must sit BEFORE the authentication so that an unauthenticated
+// flood is rejected before any token is parsed.
+app.UseRateLimiter();
+
+app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
 
-// Health endpoint for liveness checks. It also reports the MongoDB connectivity so
-// a failing database is visible in the deployment monitoring.
+// ---------------------------------------------------------------------------
+// Health endpoints.
+//
+//   /health/live  - liveness: the process is up and can answer.
+//   /health/ready - readiness: the API is able to serve traffic. It answers 503
+//                   when MongoDB is unreachable or when a REQUIRED index is missing.
+//   /health       - the legacy combined endpoint (kept for the existing monitoring).
+//
+// The readiness probe is what the deployment platform must use: it is the one that
+// refuses traffic when the uniqueness rules are not enforced.
+// ---------------------------------------------------------------------------
+app.MapGet("/health/live", () => Results.Ok(new { status = "ok" }))
+   .AllowAnonymous()
+   .ExcludeFromDescription();
+
+app.MapGet("/health/ready", async (IMongoDbContext mongo, CancellationToken ct) =>
+{
+    var databaseOk = true;
+    string? databaseError = null;
+
+    try
+    {
+        await mongo.Database.RunCommandAsync<MongoDB.Bson.BsonDocument>(
+            new MongoDB.Bson.BsonDocument("ping", 1), cancellationToken: ct);
+    }
+    catch (Exception ex)
+    {
+        databaseOk = false;
+        databaseError = ex.GetType().Name;
+    }
+
+    var indexesOk = indexHealth.IsReady;
+
+    if (!databaseOk || !indexesOk)
+    {
+        return Results.Json(
+            new
+            {
+                status = "not-ready",
+                database = databaseOk ? "ok" : "unreachable",
+                databaseError,
+                indexes = indexHealth.Summary
+            },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    return Results.Ok(new
+    {
+        status = "ready",
+        database = "ok",
+        indexes = indexHealth.Summary
+    });
+})
+   .AllowAnonymous()
+   .ExcludeFromDescription();
+
 app.MapGet("/health", async (IMongoDbContext mongo, CancellationToken ct) =>
 {
     try
@@ -243,7 +466,7 @@ app.MapGet("/health", async (IMongoDbContext mongo, CancellationToken ct) =>
             statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 })
-.AllowAnonymous();
+   .AllowAnonymous();
 
 app.Run();
 

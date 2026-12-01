@@ -1,0 +1,38 @@
+{
+  "variant": "downscale",
+  "correct": 15,
+  "expected": 17,
+  "percent": 88.24,
+  "preprocessP50Ms": 151.5,
+  "latencyP50Ms": 3716.7,
+  "perField": {
+    "documentNumber": {
+      "expected": 2,
+      "correct": 2
+    },
+    "fullName": {
+      "expected": 1,
+      "correct": 0
+    },
+    "dateOfBirth": {
+      "expected": 2,
+      "correct": 2
+    },
+    "gender": {
+      "expected": 2,
+      "correct": 2
+    },
+    "issueDate": {
+      "expected": 2,
+      "correct": 2
+    },
+    "expiryDate": {
+      "expected": 7,
+      "correct": 7
+    },
+    "address": {
+      "expected": 1,
+      "correct": 0
+    }
+  }
+}

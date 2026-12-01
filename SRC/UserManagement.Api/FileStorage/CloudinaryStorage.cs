@@ -311,29 +311,36 @@ public class CloudinaryStorage : ICloudinaryStorage
 
     private string ComputeDeliverySignature(string publicId)
         => ComputeDeliverySignature(publicId, _options.ApiSecret);
+        
+public async Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, CancellationToken cancellationToken)
+{
+    EnsureConfigured();
 
-    public async Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, CancellationToken cancellationToken)
+    if (string.IsNullOrWhiteSpace(publicId))
     {
-        EnsureConfigured();
-
-        if (string.IsNullOrWhiteSpace(publicId))
-        {
-            return null;
-        }
-
-        using var response = await _http.GetAsync(BuildDeliveryUrl(publicId), cancellationToken);
-        if (!response.IsSuccessStatusCode)
-        {
-            _logger.LogWarning("Cloudinary download for {PublicId} returned {Status}.", publicId, (int)response.StatusCode);
-            return null;
-        }
-
-        var contentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
-        var length = response.Content.Headers.ContentLength ?? -1L;
-        var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-
-        return new CloudinaryDownloadResult(stream, contentType, length, 0);
+        return null;
     }
+
+    using var response = await _http.GetAsync(BuildDeliveryUrl(publicId), cancellationToken);
+    if (!response.IsSuccessStatusCode)
+    {
+        _logger.LogWarning("Cloudinary download for {PublicId} returned {Status}.", publicId, (int)response.StatusCode);
+        return null;
+    }
+
+    var contentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
+
+    // Copy into a buffer that outlives `response`; the stream returned by
+    // ReadAsStreamAsync is closed as soon as the response is disposed.
+    var buffer = new MemoryStream();
+    await using (var remote = await response.Content.ReadAsStreamAsync(cancellationToken))
+    {
+        await remote.CopyToAsync(buffer, cancellationToken);
+    }
+    buffer.Position = 0;
+
+    return new CloudinaryDownloadResult(buffer, contentType, buffer.Length, 0);
+}
 
     // =================== helpers ===================
 

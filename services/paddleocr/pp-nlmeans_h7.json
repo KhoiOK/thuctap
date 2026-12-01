@@ -1,0 +1,38 @@
+{
+  "variant": "nlmeans_h7",
+  "correct": 15,
+  "expected": 17,
+  "percent": 88.24,
+  "preprocessP50Ms": 268.6,
+  "latencyP50Ms": 3703.0,
+  "perField": {
+    "documentNumber": {
+      "expected": 2,
+      "correct": 2
+    },
+    "fullName": {
+      "expected": 1,
+      "correct": 0
+    },
+    "dateOfBirth": {
+      "expected": 2,
+      "correct": 2
+    },
+    "gender": {
+      "expected": 2,
+      "correct": 2
+    },
+    "issueDate": {
+      "expected": 2,
+      "correct": 2
+    },
+    "expiryDate": {
+      "expected": 7,
+      "correct": 6
+    },
+    "address": {
+      "expected": 1,
+      "correct": 1
+    }
+  }
+}

@@ -1,4 +1,5 @@
 using MongoDB.Driver;
+using UserManagement.Api.Auth;
 using UserManagement.Api.Data.Mongo.Documents;
 
 namespace UserManagement.Api.Data.Mongo;
@@ -8,6 +9,21 @@ namespace UserManagement.Api.Data.Mongo;
 /// <c>createIndex</c> is a no-op when an index with the same name and the same
 /// specification already exists, so the initializer can run on every startup.
 ///
+/// <para>
+/// <b>PHASE 2 CHANGE - required vs optional.</b> A REQUIRED index enforces a business
+/// rule (a unique index). When one of them cannot be created - typically because the
+/// collection already contains duplicates - the application must not serve traffic,
+/// because the rule would only exist in the racy application-level pre-check. The
+/// failure is therefore reported through the returned <see cref="IndexHealthReport"/>,
+/// and the readiness probe answers 503.
+/// </para>
+///
+/// <para>
+/// An OPTIONAL index only improves the query performance. Its failure is logged and
+/// does not block the traffic.
+/// </para>
+///
+/// <para>
 /// The index set mirrors the SQL Server design 1:1:
 ///
 /// | SQL Server                                  | MongoDB                                          |
@@ -21,6 +37,7 @@ namespace UserManagement.Api.Data.Mongo;
 /// | UX_OcrExtractionResults_ScanId             | UX_OcrExtractionResults_ScanId                    |
 /// | IX_OcrExtractionResults_UserId_CreatedAt   | IX_OcrExtractionResults_UserId_CreatedAt          |
 /// | IX_OcrExtractionResults_Status_ExpiresAt   | IX_OcrExtractionResults_Status_ExpiresAt          |
+/// </para>
 /// </summary>
 public sealed class MongoIndexInitializer
 {
@@ -36,14 +53,38 @@ public sealed class MongoIndexInitializer
     /// <summary>
     /// Creates every index of the application. Safe to call on every startup.
     /// </summary>
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    /// <returns>
+    /// A report that tells the readiness probe whether every REQUIRED index exists.
+    /// </returns>
+    public async Task<IndexHealthReport> InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await EnsureUserIndexesAsync(cancellationToken);
-        await EnsureIdentityDocumentIndexesAsync(cancellationToken);
-        await EnsureOcrIndexesAsync(cancellationToken);
+        var report = new IndexHealthReport();
+
+        await EnsureUserIndexesAsync(report, cancellationToken);
+        await EnsureIdentityDocumentIndexesAsync(report, cancellationToken);
+        await EnsureOcrIndexesAsync(report, cancellationToken);
+        await EnsureAccountIndexesAsync(report, cancellationToken);
+
+        if (!report.IsReady)
+        {
+            _logger.LogError(
+                "The REQUIRED MongoDB indexes are missing ({Missing}) or failed ({Failed}). " +
+                "The uniqueness rules are NOT enforced. Run the duplicate-detection script and create the indexes by hand. " +
+                "The readiness probe will report 'not ready' until this is fixed.",
+                string.Join(", ", report.MissingRequired),
+                string.Join(", ", report.FailedRequired));
+        }
+        else
+        {
+            _logger.LogInformation(
+                "All required MongoDB indexes are in place ({Created} created during this run).",
+                report.Created.Count);
+        }
+
+        return report;
     }
 
-    private async Task EnsureUserIndexesAsync(CancellationToken cancellationToken)
+    private async Task EnsureUserIndexesAsync(IndexHealthReport report, CancellationToken cancellationToken)
     {
         var users = _context.GetCollection<UserDocument>();
 
@@ -58,136 +99,207 @@ public sealed class MongoIndexInitializer
         // create a "multiple missing values" loophole).
         var activeOnly = Builders<UserDocument>.Filter.Eq(u => u.IsDeleted, false);
 
-        // UX_Users_Email
-        await users.Indexes.CreateOneAsync(
-            new CreateIndexModel<UserDocument>(
-                Builders<UserDocument>.IndexKeys.Ascending(u => u.Email),
-                new CreateIndexOptions<UserDocument>
-                {
-                    Name = "UX_Users_Email",
-                    Unique = true,
-                    PartialFilterExpression = activeOnly
-                }),
-            cancellationToken: cancellationToken);
+        // UX_Users_Email - REQUIRED (BR-01).
+        await CreateAsync(report, users, new CreateIndexModel<UserDocument>(
+            Builders<UserDocument>.IndexKeys.Ascending(u => u.Email),
+            new CreateIndexOptions<UserDocument>
+            {
+                Name = "UX_Users_Email",
+                Unique = true,
+                PartialFilterExpression = activeOnly
+            }), required: true, cancellationToken);
 
-        // UX_Users_PhoneNumber
-        await users.Indexes.CreateOneAsync(
-            new CreateIndexModel<UserDocument>(
-                Builders<UserDocument>.IndexKeys.Ascending(u => u.PhoneNumber),
-                new CreateIndexOptions<UserDocument>
-                {
-                    Name = "UX_Users_PhoneNumber",
-                    Unique = true,
-                    PartialFilterExpression = activeOnly
-                }),
-            cancellationToken: cancellationToken);
+        // UX_Users_PhoneNumber - REQUIRED (BR-02).
+        await CreateAsync(report, users, new CreateIndexModel<UserDocument>(
+            Builders<UserDocument>.IndexKeys.Ascending(u => u.PhoneNumber),
+            new CreateIndexOptions<UserDocument>
+            {
+                Name = "UX_Users_PhoneNumber",
+                Unique = true,
+                PartialFilterExpression = activeOnly
+            }), required: true, cancellationToken);
 
         // IX_Users_FullName - supports the "fullName" sort and the name search.
-        await users.Indexes.CreateOneAsync(
-            new CreateIndexModel<UserDocument>(
-                Builders<UserDocument>.IndexKeys.Ascending(u => u.FullName).Ascending(u => u.Id),
-                new CreateIndexOptions { Name = "IX_Users_FullName" }),
-            cancellationToken: cancellationToken);
+        await CreateAsync(report, users, new CreateIndexModel<UserDocument>(
+            Builders<UserDocument>.IndexKeys.Ascending(u => u.FullName).Ascending(u => u.Id),
+            new CreateIndexOptions { Name = "IX_Users_FullName" }), required: false, cancellationToken);
 
         // IX_Users_CreatedAt - supports the default sort (createdAt desc).
-        await users.Indexes.CreateOneAsync(
-            new CreateIndexModel<UserDocument>(
-                Builders<UserDocument>.IndexKeys.Ascending(u => u.CreatedAt).Ascending(u => u.Id),
-                new CreateIndexOptions { Name = "IX_Users_CreatedAt" }),
-            cancellationToken: cancellationToken);
+        await CreateAsync(report, users, new CreateIndexModel<UserDocument>(
+            Builders<UserDocument>.IndexKeys.Ascending(u => u.CreatedAt).Ascending(u => u.Id),
+            new CreateIndexOptions { Name = "IX_Users_CreatedAt" }), required: false, cancellationToken);
 
         // IX_Users_Email_Search / IX_Users_PhoneNumber_Search - the keyword search hits
         // the email and the phone number with a case-insensitive regex, which cannot use
         // a plain b-tree index. These single-field indexes still help the equality part
         // of the query (phone number is often matched exactly).
-        await users.Indexes.CreateOneAsync(
-            new CreateIndexModel<UserDocument>(
-                Builders<UserDocument>.IndexKeys.Ascending(u => u.Email),
-                new CreateIndexOptions { Name = "IX_Users_Email_Active" }),
-            cancellationToken: cancellationToken);
+        await CreateAsync(report, users, new CreateIndexModel<UserDocument>(
+            Builders<UserDocument>.IndexKeys.Ascending(u => u.Email),
+            new CreateIndexOptions { Name = "IX_Users_Email_Active" }), required: false, cancellationToken);
 
         // IX_Users_IsDeleted - supports the "active only" filter that every query adds.
-        await users.Indexes.CreateOneAsync(
-            new CreateIndexModel<UserDocument>(
-                Builders<UserDocument>.IndexKeys.Ascending(u => u.IsDeleted),
-                new CreateIndexOptions { Name = "IX_Users_IsDeleted" }),
-            cancellationToken: cancellationToken);
+        await CreateAsync(report, users, new CreateIndexModel<UserDocument>(
+            Builders<UserDocument>.IndexKeys.Ascending(u => u.IsDeleted),
+            new CreateIndexOptions { Name = "IX_Users_IsDeleted" }), required: false, cancellationToken);
     }
 
-    private async Task EnsureIdentityDocumentIndexesAsync(CancellationToken cancellationToken)
+    private async Task EnsureIdentityDocumentIndexesAsync(IndexHealthReport report, CancellationToken cancellationToken)
     {
         var documents = _context.GetCollection<IdentityDocumentDocument>();
 
         // UX_IdentityDocuments_UserId_DocumentType - at most one document of each type
         // per user (BR-06). This index is NOT partial: identity documents have no
-        // soft-delete flag, they are removed physically.
-        await documents.Indexes.CreateOneAsync(
-            new CreateIndexModel<IdentityDocumentDocument>(
-                Builders<IdentityDocumentDocument>.IndexKeys
-                    .Ascending(d => d.UserId)
-                    .Ascending(d => d.DocumentType),
-                new CreateIndexOptions
-                {
-                    Name = "UX_IdentityDocuments_UserId_DocumentType",
-                    Unique = true
-                }),
-            cancellationToken: cancellationToken);
+        // soft-delete flag, they are removed physically. REQUIRED.
+        await CreateAsync(report, documents, new CreateIndexModel<IdentityDocumentDocument>(
+            Builders<IdentityDocumentDocument>.IndexKeys
+                .Ascending(d => d.UserId)
+                .Ascending(d => d.DocumentType),
+            new CreateIndexOptions
+            {
+                Name = "UX_IdentityDocuments_UserId_DocumentType",
+                Unique = true
+            }), required: true, cancellationToken);
 
         // UX_IdentityDocuments_Type_Number - the (type, number) pair is unique across
-        // the WHOLE system (BR-11), not per user.
-        await documents.Indexes.CreateOneAsync(
-            new CreateIndexModel<IdentityDocumentDocument>(
-                Builders<IdentityDocumentDocument>.IndexKeys
-                    .Ascending(d => d.DocumentType)
-                    .Ascending(d => d.DocumentNumber),
-                new CreateIndexOptions
-                {
-                    Name = "UX_IdentityDocuments_Type_Number",
-                    Unique = true
-                }),
-            cancellationToken: cancellationToken);
+        // the WHOLE system (BR-11), not per user. REQUIRED.
+        await CreateAsync(report, documents, new CreateIndexModel<IdentityDocumentDocument>(
+            Builders<IdentityDocumentDocument>.IndexKeys
+                .Ascending(d => d.DocumentType)
+                .Ascending(d => d.DocumentNumber),
+            new CreateIndexOptions
+            {
+                Name = "UX_IdentityDocuments_Type_Number",
+                Unique = true
+            }), required: true, cancellationToken);
 
         // IX_IdentityDocuments_UserId - supports "list the documents of a user".
-        await documents.Indexes.CreateOneAsync(
-            new CreateIndexModel<IdentityDocumentDocument>(
-                Builders<IdentityDocumentDocument>.IndexKeys.Ascending(d => d.UserId),
-                new CreateIndexOptions { Name = "IX_IdentityDocuments_UserId" }),
-            cancellationToken: cancellationToken);
+        await CreateAsync(report, documents, new CreateIndexModel<IdentityDocumentDocument>(
+            Builders<IdentityDocumentDocument>.IndexKeys.Ascending(d => d.UserId),
+            new CreateIndexOptions { Name = "IX_IdentityDocuments_UserId" }), required: false, cancellationToken);
     }
 
-    private async Task EnsureOcrIndexesAsync(CancellationToken cancellationToken)
+    private async Task EnsureOcrIndexesAsync(IndexHealthReport report, CancellationToken cancellationToken)
     {
         var scans = _context.GetCollection<OcrExtractionResultDocument>();
 
         // UX_OcrExtractionResults_ScanId - the scan id is the public handle of a scan.
-        await scans.Indexes.CreateOneAsync(
-            new CreateIndexModel<OcrExtractionResultDocument>(
-                Builders<OcrExtractionResultDocument>.IndexKeys.Ascending(o => o.ScanId),
-                new CreateIndexOptions
-                {
-                    Name = "UX_OcrExtractionResults_ScanId",
-                    Unique = true
-                }),
-            cancellationToken: cancellationToken);
+        await CreateAsync(report, scans, new CreateIndexModel<OcrExtractionResultDocument>(
+            Builders<OcrExtractionResultDocument>.IndexKeys.Ascending(o => o.ScanId),
+            new CreateIndexOptions<OcrExtractionResultDocument>
+            {
+                Name = "UX_OcrExtractionResults_ScanId",
+                Unique = true
+            }), required: true, cancellationToken);
 
         // IX_OcrExtractionResults_UserId_CreatedAt - the scan history of a user.
-        await scans.Indexes.CreateOneAsync(
-            new CreateIndexModel<OcrExtractionResultDocument>(
-                Builders<OcrExtractionResultDocument>.IndexKeys
-                    .Ascending(o => o.UserId)
-                    .Descending(o => o.CreatedAt),
-                new CreateIndexOptions { Name = "IX_OcrExtractionResults_UserId_CreatedAt" }),
-            cancellationToken: cancellationToken);
+        await CreateAsync(report, scans, new CreateIndexModel<OcrExtractionResultDocument>(
+            Builders<OcrExtractionResultDocument>.IndexKeys
+                .Ascending(o => o.UserId)
+                .Descending(o => o.CreatedAt),
+            new CreateIndexOptions { Name = "IX_OcrExtractionResults_UserId_CreatedAt" }), required: false, cancellationToken);
 
         // IX_OcrExtractionResults_Status_ExpiresAt - drives the cleanup job: it looks
         // for the scans that are still "Completed"/"Failed" and whose expiry date has
         // passed (BR-15).
-        await scans.Indexes.CreateOneAsync(
-            new CreateIndexModel<OcrExtractionResultDocument>(
-                Builders<OcrExtractionResultDocument>.IndexKeys
-                    .Ascending(o => o.Status)
-                    .Ascending(o => o.ExpiresAt),
-                new CreateIndexOptions { Name = "IX_OcrExtractionResults_Status_ExpiresAt" }),
-            cancellationToken: cancellationToken);
+        await CreateAsync(report, scans, new CreateIndexModel<OcrExtractionResultDocument>(
+            Builders<OcrExtractionResultDocument>.IndexKeys
+                .Ascending(o => o.Status)
+                .Ascending(o => o.ExpiresAt),
+            new CreateIndexOptions { Name = "IX_OcrExtractionResults_Status_ExpiresAt" }), required: false, cancellationToken);
+    }
+
+    /// <summary>
+    /// The indexes of the login accounts and the refresh tokens (Phase 1).
+    /// </summary>
+    private async Task EnsureAccountIndexesAsync(IndexHealthReport report, CancellationToken cancellationToken)
+    {
+        var accounts = _context.GetCollection<AccountDocument>();
+
+        // UX_Accounts_UsernameNormalized - the login name is unique. REQUIRED: two
+        // accounts with the same name would make the login ambiguous.
+        await CreateAsync(report, accounts, new CreateIndexModel<AccountDocument>(
+            Builders<AccountDocument>.IndexKeys.Ascending(a => a.UsernameNormalized),
+            new CreateIndexOptions<AccountDocument>
+            {
+                Name = "UX_Accounts_UsernameNormalized",
+                Unique = true
+            }), required: true, cancellationToken);
+
+        // IX_Accounts_UserId - supports "the account of this person".
+        await CreateAsync(report, accounts, new CreateIndexModel<AccountDocument>(
+            Builders<AccountDocument>.IndexKeys.Ascending(a => a.UserId),
+            new CreateIndexOptions { Name = "IX_Accounts_UserId" }), required: false, cancellationToken);
+
+        var tokens = _context.GetCollection<RefreshTokenDocument>();
+
+        // UX_RefreshTokens_TokenHash - the lookup of a presented refresh token.
+        await CreateAsync(report, tokens, new CreateIndexModel<RefreshTokenDocument>(
+            Builders<RefreshTokenDocument>.IndexKeys.Ascending(t => t.TokenHash),
+            new CreateIndexOptions<RefreshTokenDocument>
+            {
+                Name = "UX_RefreshTokens_TokenHash",
+                Unique = true
+            }), required: true, cancellationToken);
+
+        // IX_RefreshTokens_AccountId / IX_RefreshTokens_ExpiresAt - the revocation and
+        // the purge of the expired tokens.
+        await CreateAsync(report, tokens, new CreateIndexModel<RefreshTokenDocument>(
+            Builders<RefreshTokenDocument>.IndexKeys.Ascending(t => t.AccountId),
+            new CreateIndexOptions { Name = "IX_RefreshTokens_AccountId" }), required: false, cancellationToken);
+
+        await CreateAsync(report, tokens, new CreateIndexModel<RefreshTokenDocument>(
+            Builders<RefreshTokenDocument>.IndexKeys.Ascending(t => t.ExpiresAt),
+            new CreateIndexOptions { Name = "IX_RefreshTokens_ExpiresAt" }), required: false, cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates one index and classifies the outcome. A REQUIRED index that fails is
+    /// recorded as "missing" as well, so the readiness probe reports it.
+    /// </summary>
+    private async Task CreateAsync<T>(
+        IndexHealthReport report,
+        IMongoCollection<T> collection,
+        CreateIndexModel<T> model,
+        bool required,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var name = await collection.Indexes.CreateOneAsync(model, cancellationToken: cancellationToken);
+            report.MarkCreated(name);
+            _logger.LogDebug("The index {IndexName} is in place.", name);
+        }
+        catch (MongoCommandException ex) when (ex.Code == 85 || ex.Code == 86)
+        {
+            // 85 = IndexOptionsConflict (an index with the same name but a different
+            //       specification already exists), 86 = IndexKeySpecsConflict.
+            // Both mean the index is NOT what the application expects.
+            var message = $"The index '{model.Options.Name}' conflicts with an existing index: {ex.Message}";
+            if (required)
+            {
+                report.MarkMissingRequired(model.Options.Name!);
+                report.MarkFailedRequired(model.Options.Name!, ex.Message);
+                _logger.LogError(message);
+            }
+            else
+            {
+                report.MarkFailedOptional(model.Options.Name!, ex.Message);
+                _logger.LogWarning(message);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (required)
+            {
+                report.MarkMissingRequired(model.Options.Name!);
+                report.MarkFailedRequired(model.Options.Name!, ex.Message);
+                _logger.LogError(ex, "The REQUIRED index '{IndexName}' could not be created.", model.Options.Name);
+            }
+            else
+            {
+                report.MarkFailedOptional(model.Options.Name!, ex.Message);
+                _logger.LogWarning(ex, "The optional index '{IndexName}' could not be created.", model.Options.Name);
+            }
+        }
     }
 }

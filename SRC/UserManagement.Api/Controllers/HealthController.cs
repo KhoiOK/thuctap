@@ -1,16 +1,22 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace UserManagement.Api.Controllers;
 
 /// <summary>
-/// Health-check controller. Concrete CRUD endpoints (Users, IdentityDocuments, Images)
-/// will be added in Phases 3 and 4. This controller exists so that the API has at
-/// least one reachable endpoint during Phase 1 verification.
+/// Health-check controller. It is the ONE controller that stays reachable without a
+/// token, so a monitoring system can check the service without holding a credential.
+///
+/// <para>
+/// The deployment platform should use <c>/health/ready</c> instead: it also verifies
+/// MongoDB and the REQUIRED indexes (see <c>Program.cs</c>).
+/// </para>
 /// </summary>
 [ApiController]
 [Route("api/v1/[controller]")]
 [Produces("application/json")]
-public class HealthController : ControllerBase
+[AllowAnonymous]
+public class HealthController : AppControllerBase
 {
     [HttpGet]
     [ProducesResponseType(StatusCodes.Status200OK)]

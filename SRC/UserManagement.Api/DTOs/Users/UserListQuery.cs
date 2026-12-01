@@ -20,4 +20,11 @@ public sealed class UserListQuery
     public int PageSize { get; set; } = 10;
     public string SortBy { get; set; } = "createdAt";
     public string SortOrder { get; set; } = "desc";
+
+    /// <summary>
+    /// Restricts the result to a single owner. It is NOT bound from the query string -
+    /// the controller sets it from the authenticated principal, so a caller cannot
+    /// widen the scope by adding it to the URL.
+    /// </summary>
+    public Guid? OwnerUserId { get; set; }
 }

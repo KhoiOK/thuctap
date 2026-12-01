@@ -129,6 +129,16 @@ public class PaddleOcrClient : IPaddleOcrClient
 
             if ((int)response.StatusCode >= 500)
             {
+                // 503 means the engine is saturated (the backpressure), not that
+                // it is broken. The message says so, so the user is told to
+                // retry instead of giving up on the scanning feature.
+                if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
+                {
+                    var busy = TryReadError(body);
+                    throw new OcrUnavailableException(
+                        busy ?? "Dịch vụ quét tự động đang quá tải, vui lòng thử lại sau.");
+                }
+
                 throw new OcrUnavailableException("Dịch vụ quét tự động đang gặp sự cố.");
             }
 

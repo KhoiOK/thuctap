@@ -1,0 +1,47 @@
+{
+  "variant": "threads_8",
+  "runtime": {
+    "cpu_threads": 8
+  },
+  "loadMs": 6753.6,
+  "rssLoadedMb": 432.5,
+  "rssIdleMb": 811.0,
+  "rssPeakMb": 820.0,
+  "latencyP50Ms": 6141.4,
+  "latencyMinMs": 6046.6,
+  "accuracy": {
+    "correct": 16,
+    "expected": 17,
+    "percent": 94.12,
+    "perField": {
+      "documentNumber": {
+        "expected": 2,
+        "correct": 2
+      },
+      "fullName": {
+        "expected": 1,
+        "correct": 0
+      },
+      "dateOfBirth": {
+        "expected": 2,
+        "correct": 2
+      },
+      "gender": {
+        "expected": 2,
+        "correct": 2
+      },
+      "issueDate": {
+        "expected": 2,
+        "correct": 2
+      },
+      "expiryDate": {
+        "expected": 7,
+        "correct": 7
+      },
+      "address": {
+        "expected": 1,
+        "correct": 1
+      }
+    }
+  }
+}

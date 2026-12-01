@@ -1,0 +1,45 @@
+{
+  "variant": "baseline",
+  "runtime": {},
+  "loadMs": 9840.0,
+  "rssLoadedMb": 426.6,
+  "rssIdleMb": 791.5,
+  "rssPeakMb": 800.5,
+  "latencyP50Ms": 9327.1,
+  "latencyMinMs": 8634.8,
+  "accuracy": {
+    "correct": 16,
+    "expected": 17,
+    "percent": 94.12,
+    "perField": {
+      "documentNumber": {
+        "expected": 2,
+        "correct": 2
+      },
+      "fullName": {
+        "expected": 1,
+        "correct": 0
+      },
+      "dateOfBirth": {
+        "expected": 2,
+        "correct": 2
+      },
+      "gender": {
+        "expected": 2,
+        "correct": 2
+      },
+      "issueDate": {
+        "expected": 2,
+        "correct": 2
+      },
+      "expiryDate": {
+        "expected": 7,
+        "correct": 7
+      },
+      "address": {
+        "expected": 1,
+        "correct": 1
+      }
+    }
+  }
+}
