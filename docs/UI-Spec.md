@@ -305,7 +305,7 @@ Dùng cho xóa User và xóa giấy tờ.
 
 ## 9. SCR-08 – Thêm User nhanh (Quick Create)
 
-> Đặc tả nguồn: `luong-them-user-nhanh.md` (§2, §3, §6, §10).
+> Đặc tả nguồn: `docs/luong-them-user-nhanh.md` (§2, §3, §6, §10).
 
 ### 9.1. Route
 

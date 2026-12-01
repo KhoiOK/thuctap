@@ -6,13 +6,16 @@ Hệ thống quản lý User (CRUD + quản lý giấy tờ tùy thân) theo tà
 
 ```
 src/
-  UserManagement.Api/     Backend REST API (.NET 10, EF Core 10, SQL Server)
+  UserManagement.Api/     Backend REST API (.NET 10, MongoDB, MongoDB.Driver 3.14.1)
   UserManagement.Web/     Frontend ASP.NET Core MVC (.NET 10, Tailwind CSS CLI)
 services/
   paddleocr/              Microservice OCR Python (FastAPI + PaddleOCR 3.2.0)
 tests/
   UserManagement.Api.Tests/    xUnit + WebApplicationFactory
   UserManagement.Web.Tests/    xUnit + WebApplicationFactory
+tools/
+  SqlToMongoMigrator/    Công cụ chuyển dữ liệu SQL Server → MongoDB
+  RsInit/                Khởi tạo replica set "rs0" cho MongoDB local
 docs/                      Tài liệu đặc tả (SRS, API, Database, UI, AI Coding Plan)
 ```
 
@@ -20,8 +23,11 @@ docs/                      Tài liệu đặc tả (SRS, API, Database, UI, AI C
 
 - .NET SDK 10.0.401+
 - Node.js 20+ (cho Tailwind CSS CLI)
-- SQL Server 2022 (LocalDB hoặc full)
-- dotnet-ef tool 10.0+ (`dotnet tool install -g dotnet-ef --version 10.0.0`)
+- **MongoDB 8.x** — khuyến nghị chạy dưới dạng **single-node replica set** để có multi-document transaction
+- PaddleOCR (tuỳ chọn, cho luồng quét OCR)
+
+> Không còn cần SQL Server cho ứng dụng. Công cụ `tools/SqlToMongoMigrator` chỉ cần
+> SQL Server khi bạn đang chuyển dữ liệu cũ sang MongoDB.
 
 ## Cấu hình
 
@@ -31,7 +37,11 @@ Sao chép và chỉnh sửa các file `appsettings.json` nếu cần.
 
 | Khóa | Mô tả |
 |---|---|
-| `ConnectionStrings:Default` | Connection string SQL Server |
+| `ConnectionStrings:MongoDb` | Connection string MongoDB (**KHÔNG** commit — dùng env var / user-secrets) |
+| `MongoDb:DatabaseName` | Tên database, mặc định `UserManagementDb` |
+| `MongoDb:ServerSelectionTimeoutSeconds` | Thời gian chờ chọn server, mặc định 30 |
+| `MongoDb:ConnectTimeoutSeconds` | Timeout socket, mặc định 15 |
+| `MongoDb:EnsureIndexesOnStartup` | Tạo index idempotent khi khởi động, mặc định `true` |
 | `FileStorage:RootPath` | Thư mục lưu ảnh (ngoài wwwroot) |
 | `FileStorage:MaxFileSizeBytes` | 5 MB |
 | `FileStorage:MaxRequestBodyBytes` | ~11 MB |
@@ -49,6 +59,8 @@ Sao chép và chỉnh sửa các file `appsettings.json` nếu cần.
 | `Cors:AllowedOrigins` | Origin Frontend được phép |
 | `App:TimeZoneId` | `Asia/Ho_Chi_Minh` |
 
+> Biến môi trường `MONGODB_URI` được ưu tiên cao hơn `ConnectionStrings:MongoDb`.
+
 ### `src/UserManagement.Web/appsettings.json`
 
 | Khóa | Mô tả |
@@ -56,6 +68,45 @@ Sao chép và chỉnh sửa các file `appsettings.json` nếu cần.
 | `Api:BaseUrl` | Base URL Backend API |
 | `Api:TimeoutSeconds` | Timeout HTTP client |
 | `Display:TimeZoneId` | `SE Asia Standard Time` (Windows) |
+
+## MongoDB
+
+### Chạy MongoDB local
+
+Multi-document transaction (dùng khi xóa mềm User và khi confirm lần quét OCR) **chỉ
+hoạt động trên replica set** hoặc sharded cluster. Cách đơn giản nhất cho local:
+
+```powershell
+mongod --dbpath C:\data\mongodb --replSet rs0 --bind_ip 127.0.0.1 --port 27017
+```
+
+Sau đó khởi tạo replica set **một lần**:
+
+```powershell
+# Cách 1 — công cụ trong repo (tự chờ node thành PRIMARY)
+dotnet run --project tools/RsInit
+```
+
+```javascript
+// Cách 2 — mongosh
+rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] })
+```
+
+Khi không có transaction, `MongoTransactionRunner` tự động chuyển sang chiến lược
+"ghi tuần tự + bù trừ" và ghi log cảnh báo — ứng dụng vẫn chạy được.
+
+### Chuyển dữ liệu từ SQL Server
+
+```powershell
+dotnet run --project tools/SqlToMongoMigrator -- `
+  --sql "Server=localhost;Database=UserManagementDb;Trusted_Connection=True;TrustServerCertificate=True" `
+  --mongo "mongodb://127.0.0.1:27017/?replicaSet=rs0" `
+  --target-db UserManagementDb
+```
+
+Công cụ chạy theo lô, **idempotent** (upsert theo GUID) và tự verify số dòng
+nguồn/đích sau khi chạy. Xem [`docs/MongoDB-Migration.md`](docs/MongoDB-Migration.md)
+để biết chi tiết.
 
 ## Cách chạy Backend API
 
@@ -65,6 +116,8 @@ dotnet run
 ```
 
 API lắng nghe tại `https://localhost:5001`. Swagger UI: `https://localhost:5001/swagger`.
+Endpoint `/health` cũng kiểm tra kết nối MongoDB (trả 503 nếu database không truy cập
+được).
 
 > **Lỗi `address already in use`:** nếu một tiến trình khác đang giữ port `5051`
 > (hoặc `5052` cho Web), `dotnet run` sẽ không khởi động được. Kiểm tra và dừng:
@@ -110,23 +163,36 @@ Tại thư mục gốc solution:
 dotnet test
 ```
 
+Các test cần một MongoDB đang chạy. Mỗi test class tạo **database riêng** và xoá sau
+khi kết thúc, nên các test chạy song song không ảnh hưởng lẫn nhau.
+
+```powershell
+# Trỏ tới MongoDB local (mặc định là mongodb://127.0.0.1:27017)
+$env:MONGODB_TEST_URI = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
+dotnet test
+```
+
+> Test dùng **partial unique index** thật, nên không thể chạy trên một MongoDB mock —
+> đây là điểm cốt lõi của việc kiểm thử ràng buộc duy nhất.
+
 ## Trạng thái triển khai
 
 - [x] **Phase 0** – Khảo sát và lập kế hoạch
 - [x] **Phase 1** – Khởi tạo solution
-- [x] **Phase 2** – Database và Entity Framework Core
+- [x] **Phase 2** – Database và tầng dữ liệu (nay là MongoDB)
 - [x] **Phase 3** – Backend API và nghiệp vụ User
 - [x] **Phase 4** – Backend API quản lý giấy tờ và ảnh
 - [x] **Phase 5** – Frontend MVC và API client
 - [x] **Phase 6** – Triển khai các màn hình
 - [x] **Phase 7** – Kiểm thử tích hợp End-to-End
 - [x] **Phase 8** – Hoàn thiện và bàn giao
+- [x] **Phase 9** – Chuyển database từ SQL Server sang MongoDB
 
 ## Tổng kết
 
-- **468/468 tests passed** (229 API + 110 Web + 12 test_main.py + 17 test_real_cccd.py).
+- **341/341 tests passed** (229 API + 112 Web).
 - `dotnet build -c Release`: 0 errors.
-- E2E tests chạy qua toàn bộ stack thật: Web MVC + Backend API + SQL Server 2022 + Cloudinary (in-memory double) + PaddleOCR (fake client).
+- E2E tests chạy qua toàn bộ stack thật: Web MVC + Backend API + MongoDB 8 (replica set) + Cloudinary (in-memory double) + PaddleOCR (fake client).
 - Tài liệu chi tiết triển khai và quyết định kỹ thuật: xem `NOTES.md`.
 
 ## Tính năng mở rộng — OCR giấy tờ + Cloudinary (đã triển khai)

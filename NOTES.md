@@ -790,7 +790,7 @@ ca 2 project test.
 
 ## Phase 8.9 – Luong "Them User nhanh" (Quick Create)
 
-Trien khai theo `luong-them-user-nhanh.md` (§2, §3, §6, §10).
+Trien khai theo `docs/luong-them-user-nhanh.md` (§2, §3, §6, §10).
 
 ### Backend: API-12b (xem truoc OCR khong can User)
 
@@ -1370,3 +1370,326 @@ Ket qua: OCR 7/7 truong -> bam "Tao User" -> **1 lan bam** ra trang Details,
 
 
 
+
+---
+
+## Phase 9 – Chuyển toàn bộ database từ SQL Server sang MongoDB (hoàn thành)
+
+### Yêu cầu
+
+Chuyển toàn bộ database sang MongoDB **an toàn**, **có kiểm thử**, và **không
+thay đổi hành vi** của Web/API (contract, validation, HTTP status code, soft delete,
+pagination/search/sorting, upload Cloudinary).
+
+### Quyết định thiết kế
+
+**1. Document model**
+
+| Collection | Nội dung | Lý do tách riêng |
+|---|---|---|
+| `users` | Aggregate root User | — |
+| `identityDocuments` | Giấy tờ, tham chiếu `userId` | Ràng buộc unique **toàn cục** `(documentType, documentNumber)` xuyên suốt mọi user + vòng đời ảnh Cloudinary độc lập |
+| `ocrExtractionResults` | Audit lịch sử quét | TTL/cleanup theo `expiresAt`, không ảnh hưởng aggregate User |
+
+Không nhét `identityDocuments` vào trong `users` vì index unique toàn cục trên
+collection con là bất khả thi — buộc phải nhét array document vào user, khi đó
+unique chỉ áp dụng trong 1 document, không được.
+
+**2. `_id` là string GUID** (`[BsonId, BsonRepresentation(BsonType.String)]`)
+
+- Giữ nguyên GUID cũ khi migrate -> API route `{id:guid}` không đổi.
+- `GuidSerializer` mặc định dùng `GuidRepresentation.Unspecified` -> **phải** chỉ định
+  `BsonType.String` (lỗi `BsonSerializationException` nếu quên, đã gặp khi viết
+  `SqlToMongoMigrator`).
+
+**3. Ngày tháng**
+
+| Kiểu .NET | BSON | Bộ chuyển |
+|---|---|---|
+| `DateOnly` | **string** ISO `yyyy-MM-dd` | `MongoMappings.ToDateOnlyString` / `ToDateOnly` |
+| `DateTime` | **date** (UTC) | `MongoMappings.ToUtc` |
+
+`DateOnly` không có kiểu BSON native -> chọn string ISO de doc mot chuoi
+so sanh lexicographic cung dung thu tu ngay thang, va de doc nhanh hon DateTime.
+
+**4. Soft delete + partial unique index**
+
+EF Core dùng `HasQueryFilter(u => !u.IsDeleted)`. MongoDB không có "global query
+filter" -> phai:
+
+- Explicit filter trong **mọi** query của `UserRepository` (dinh nghia 1 helper
+  `ActiveUsers` de tranh sot).
+- Partial unique index: `Builders<UserDocument>.Filter.Eq(u => u.IsDeleted, false)`
+  -> `UX_Users_Email`, `UX_Users_PhoneNumber`.
+
+Ket qua: xoa mem 1 user -> email/phone cua user do **duoc tai su dung**. Dung
+`isDeleted` trong partial filter thi user da xoa mem van chiem index -> bug.
+
+**5. Transaction**
+
+`MongoTransactionRunner` probe server bang `hello` command:
+- `setName` present hoac `msg == "isdbgrid"` -> replica set -> dung
+  `IClientSessionHandle.WithTransactionAsync`.
+- Con lai (standalone) -> chay tuần tự + **compensation** (rollback thu cong).
+
+Ly do: dev/local thuong chay `mongod` standalone, ma production nen chay replica set
+de co multi-document transaction that su.
+
+**6. Search**
+
+- Keyword -> chuan hoa bo dau (diacritics) + lowercase -> `BsonRegularExpression(Regex.Escape(norm), "i")`.
+- Ap dung tren `fullNameSearch`, `email`, `phoneNumber`.
+- Phan trang: sort theo field + **`_id` lam sort phu** -> paging determinist (tranh
+  ban ghi bi bo qua/skip khi 2 ban co cung khoa sort).
+
+**7. Khong luu anh binary trong MongoDB** — chi luu `public_id` + metadata
+(width/height/version) cua Cloudinary. `IdentityDocuments` khong co `byte[]`.
+
+### File moi
+
+| Path | Vai tro |
+|---|---|
+| `SRC/UserManagement.Api/Data/Mongo/Documents/UserDocument.cs` | BSON document cho `users` |
+| `SRC/UserManagement.Api/Data/Mongo/Documents/IdentityDocumentDocument.cs` | BSON document cho `identityDocuments` |
+| `SRC/UserManagement.Api/Data/Mongo/Documents/OcrExtractionResultDocument.cs` | BSON document cho `ocrExtractionResults` |
+| `SRC/UserManagement.Api/Data/Mongo/MongoDbContext.cs` | Wrapper `IMongoDatabase` + collection accessors |
+| `SRC/UserManagement.Api/Data/Mongo/MongoDbOptions.cs` | Bind `MongoDb` section trong `appsettings` |
+| `SRC/UserManagement.Api/Data/Mongo/MongoIndexInitializer.cs` | Tao index (unique/partial/compound) idempotent |
+| `SRC/UserManagement.Api/Data/Mongo/MongoMappings.cs` | Chuyen doi `DateOnly`/`DateTime`/enum |
+| `SRC/UserManagement.Api/Data/Mongo/MongoTransactionRunner.cs` | Transaction co fallback standalone |
+| `SRC/UserManagement.Api/Data/Mongo/Repositories/*.cs` | Repository strongly-typed |
+| `tools/SqlToMongoMigrator/` | Cong cu chuyen du lieu SQL Server -> MongoDB |
+
+### Repository (thay the EF Core DbContext)
+
+| Repository | Thay cho | Tra ve |
+|---|---|---|
+| `IUserRepository` | `ApplicationDbContext.Users` | `User` domain model |
+| `IIdentityDocumentRepository` | `ApplicationDbContext.IdentityDocuments` | `IdentityDocument` domain model |
+| `IOcrExtractionResultRepository` | `ApplicationDbContext.OcrExtractionResults` | `OcrExtractionResult` domain model |
+
+Tat ca repository **map sang domain model** (`User`, `IdentityDocument`, ...) chu
+khong phai tra ve BSON document -> service/contract khong doi 1 dong.
+
+`CountByUsersAsync` trong `IIdentityDocumentRepository` dung aggregation `$group`
+de dem so giay to theo tung user (thay cho `GroupBy` cua EF).
+
+### Unique index da tao (partial filter `isDeleted == false`)
+
+| Ten index | Collection | Key | Partial filter |
+|---|---|---|---|
+| `UX_Users_Email` | `users` | `email` | `isDeleted == false` |
+| `UX_Users_PhoneNumber` | `users` | `phoneNumber` | `isDeleted == false` |
+| `UX_IdentityDocuments_UserId_DocumentType` | `identityDocuments` | `userId`, `documentType` | — |
+| `UX_IdentityDocuments_Type_Number` | `identityDocuments` | `documentType`, `documentNumber` | — (global) |
+
+`UX_Users_Email` / `UX_Users_PhoneNumber` la **partial unique index** -> user da
+xoa mem khong con lam ton tai unique constraint, nhu EF Core `HasQueryFilter`.
+
+`UX_IdentityDocuments_Type_Number` la unique **toan cuc** -> trung `documentType`
++ `documentNumber` giua 2 user khac nhau -> API tra **409 Conflict** (giong het
+behaviour truoc khi chuyen).
+
+### API-12b: endpoint preview OCR khong can User truoc
+
+Yêu cầu luu vong "Them User nhanh": quet OCR **truoc** khi tao User, de user khong
+phai tao User truoc. Booc API moi:
+
+- `POST /api/ocr/preview` — nhan 2 anh (truoc/sau), tra raw OCR + normalized
+  fields, **khong** tao User, **khong** tao `IdentityDocument`.
+- `OcrService.PreviewAsync` — tach rieng khoi `ConfirmAsync` (truoc day confirm
+  se tao ca User + Document).
+
+### Cong cu migration `tools/SqlToMongoMigrator`
+
+CLI:
+
+```text
+--sql <connection-string>   Connection string SQL Server nguon
+--mongo <connection-string>  Connection string MongoDB dich
+--target-db <name>           Ten database dich (mac dinh tu connection string)
+--batch-size <n>             So ban ghi/lot (mac dinh 500)
+--since <datetime>           Chi migrate ban ghi tao tu thoi diem nay
+--dry-run                    Chi doc + dem, khong ghi
+--no-overwrite               Khong ghi de ban ghi da co trong MongoDB
+--drop-target                Xoa database dich truoc khi migrate
+```
+
+**Keyset pagination** tren SQL Server (`ORDER BY [Id]`, cursor theo `Id`) — khong
+dung `OFFSET` de tranh O(n^2) tren bang lon.
+
+**Upsert batch** vao MongoDB bang `ReplaceOne(filter: _id string, IsUpsert: true)`
+-> **idempotent**: chay lai nhieu lan khong sinh ban ghi trung.
+
+**Verify** sau moi lan chay: so sanh `COUNT(*)` SQL Server vs `CountDocumentsAsync`
+MongoDB cho tung collection, in bang bang chay nhung phan tu khac nhau (neu co).
+
+Da chay thu tren SQL Server local `UserManagementDb_Dev` (18 users, 4 identity
+documents) -> MongoDB `UserManagementDb_MigratedTest`: **0 mismatch**, chay lai
+lan 2 van **0 mismatch** (idempotent).
+
+### Test harness: database MongoDB rieng cho moi test
+
+| Truoc | Sau |
+|---|---|
+| `WebApplicationFactory` + SQL Server (`LocalDB`/`MSSQLLocalDB`) | `WebApplicationFactory` + MongoDB, database rieng theo test (`MongoTestBase`) |
+| `db.Database.MigrateAsync()` | `MongoIndexInitializer.InitializeAsync()` |
+| `context.Users.Add(...)` | `MongoTestData.SeedUserAsync(...)` |
+| `EnsureDeleted` / `EnsureCreated` | `MongoTestData.DropDatabaseAsync()` |
+
+`tests/UserManagement.Web.Tests/Infrastructure/MongoTestData.cs` — helper dung
+chung: `Users`, `Documents`, `Scans` (collection), `SeedUserAsync`,
+`SeedDocumentAsync`, `FindUserByEmailAsync`, `FindUserByIdAsync`,
+`FindDocumentsByUserAsync`, `DropDatabaseAsync`.
+
+### Loi da gap & sua
+
+| Loi | Nguyen nhan | Sua |
+|---|---|---|
+| `BsonSerializationException: GuidSerializer cannot serialize a Guid when GuidRepresentation is Unspecified` | `Filter.Eq("_id", guid)` truyen raw `Guid` | Filter theo `IdStringOf(doc)` = `guid.ToString("D")` |
+| `DatabaseConstraintTests.Duplicate_Email_On_Active_User_Is_Rejected` fail | Ban ghi trung duoc insert **truoc** khi vao lambda assert | Chuyen insert vao trong `act.Should().ThrowAsync<...>()` |
+| `OcrCleanupServiceTests.Cleanup_Keeps_The_Expiry_Date_When_The_Delete_Fails` fail | BSON date chi giu **millisecond**, `DateTime.UtcNow` co 100ns tick | Truncate timestamp mong doi ve millisecond truoc khi assert |
+| `OcrControllerTests.Confirm_Returns_201_With_A_Location_Header` throw `No service for type ApplicationDbContext` | Test van inject `ApplicationDbContext` | Inject `IOcrExtractionResultRepository` |
+| `BrowserUserCrudTests.A_Deleted_User_Disappears_From_The_List_And_Its_Details_Page` fail | `GoToAsync("/Users")` chay truoc khi AJAX delete xong | Cho `await` toast `#toast-container .toast-success` visible truoc khi navigate |
+
+### Tai lieu
+
+| File | Noi dung |
+|---|---|
+| `docs/Database-Design.md` | Viet lai cho MongoDB: collections, BSON types, index, transaction strategy |
+| `docs/MongoDB-Migration.md` | Runbook: mapping schema, index, lenh CLI, rollback |
+| `README.md` | Prerequisites (MongoDB + replica set local), lenh chay test, cau truc solution |
+| `docs/OCR-Cloudinary-Spec.md` | §6 (datastores) chuyen tu bang SQL sang collection MongoDB |
+
+### Kiem chung
+
+| Bo test | Ket qua |
+|---|---|
+| `dotnet build UserManagement.slnx` | 0 error, 31 warning (ImageSharp CVE + nullability) |
+| `tests/UserManagement.Api.Tests` | **229/229 pass** |
+| `tests/UserManagement.Web.Tests` | **112/112 pass** |
+| **Tong** | **341 test pass** |
+
+### Luu y con mo
+
+- **Chay local MongoDB o che do replica set** de transaction that su hoat dong.
+  `tools/RsInit` giup `replSetInitiate` voi `directConnection=true`.
+- **Chua co `MongoDB.Driver` explicit transaction trong moi truong deploy**: can
+  fallback sequential + compensation (da co trong `MongoTransactionRunner`).
+- **TTL index** cho `ocrExtractionResults` chua bat: `OcrCleanupService` (hosted
+  service) xoa bang tay theo `expiresAt` -> TTL index se xoa truc tiep, co the
+  bo `OcrCleanupService` sau khi xac nhan hanh vi.
+- **Chua co giám sát (monitoring)** cho replica set / transaction failure.
+- Migration chay **offline** (app dung); nen can lich chay trong maintenance window.
+
+### Sua `tools/RsInit` — `replSetInitiate` khong chay tren node chua khoi tao
+
+**Trie chung:** `RsInit` chay `replSetInitiate` voi `MongoClient` mac dinh
+(read preference = `Primary`). tren mot node **chua** khoi tao replica set,
+`mongod` bao loi:
+
+```text
+"Did not find local replica set configuration document at startup" (code 47)
+PrimarySteppedDown: No primary exists currently
+```
+
+Driver danh cau node la `ReplicaSetGhost` -> **khong co PRIMARY** -> server selection
+het timeout (30s) -> `replSetInitiate` **khong bao gio duoc gui**. Loi hien ra la:
+
+```text
+System.TimeoutException: A timeout occurred after 30001ms selecting a server
+... ServerState: Connected, Type : ReplicaSetGhost
+```
+
+**Sua:** dung `MongoClientSettings` thay vi `MongoClient.FromConnectionString`:
+
+```csharp
+var settings = MongoClientSettings.FromConnectionString(connectionString);
+settings.DirectConnection = true;              // bypass topology discovery
+settings.ReadPreference = ReadPreference.Nearest; // node chua co PRIMARY
+settings.ServerSelectionTimeout = TimeSpan.FromSeconds(15);
+```
+
+Va them buoc kiem tra idempotent o dau: goi `replSetGetStatus`; neu `myState == 1`
+(PRIMARY) thi in "already initialized" va `return 0` — khong can `replSetInitiate`
+lai.
+
+> **Luu y:** `directConnection=true` chi doc connection string la du; them `ReadPreference.Nearest`
+> moi la thu **bat buoc**. Connection string dang dung cho app/test
+> (`mongodb://127.0.0.1:27017/?replicaSet=rs0`) chi dung khi replica set da
+> khoi tao roi.
+
+**Kiem chung:** `dotnet run --project tools/RsInit` -> "Replica set 'rs0' is already
+initialized and PRIMARY."; toan bo test chay voi `MONGODB_TEST_URI` tro toi
+replica set: **229/229** API + **112/112** Web -> **341/341 pass**.
+
+### Don dep file thua (sau khi chuyen MongoDB)
+
+Da quet toan bo repo va xoa nhom file khong con can. Khong xoa file dang duoc
+`docs/` tham chieu (da kiem tra bang script quet tat ca duong dan trong `.md`).
+
+**Build artifact / cache (khong track git, xoa truc tiep tren dia)**
+
+| Nhom | So luong |
+|---|---|
+| `bin/` + `obj/` (Api, Web, 2 test project, 3 tools) | 17 thu muc |
+| `__pycache__/`, `.pytest_cache/` | 3 thu muc |
+| `.vs/` (Visual Studio state, 2 noi) | 2 thu muc |
+
+**Log / output tam**
+
+`logs-api.err`, `logs-api.out`, `logs-api2.err`, `logs-api2.out`, `logs-ocr.err`,
+`logs-ocr.out`, `logs-web.err`, `logs-web.out`, `test-output.log`,
+`ocr-real.json`, `ocr-ui-result.png`, `ocr-ui-submitted.png`.
+
+**Du lieu ca nhan / ket qua do (da co trong `.gitignore`, xoa khoi dia)**
+
+`services/paddleocr/real/` (CCCD that), `services/paddleocr/front.jpg`,
+`back.jpg`, `services/paddleocr/testdata/` (bo anh chuan),
+`bench-*.json`, `acc-*.json`, `accuracy-*.json`, `det-sweep*.json`,
+`uvicorn8100.err/.log`.
+
+**Script scratch/debug — khong tai lieu nao tham chieu**
+
+| File | Ly do xoa |
+|---|---|
+| `tools/g.py`, `tools/g2.py`, `tools/g3.py` | Script tim kiem text trong PDF SRS, dung 1 lan de tra loi, ghi ra console |
+| `tools/render_v21.py` | Render 5 trang PDF ra PNG de **ngam** tay, khong con can |
+| `services/paddleocr/debug_fields.py` | In field OCR bi mat (khong PII) — dung khi debug |
+| `services/paddleocr/dump_ocr.py` | Dump raw OCR ra JSON |
+| `services/paddleocr/show_json.py` | POST multipart bang urllib, in JSON — bi `tools/OcrUiVerify` thay the |
+| `services/paddleocr/show_positions.py` | In toa do bbox cua 1 lan quet |
+| `services/paddleocr/test_real_pipeline.py` | Chay pipeline truc tiep tren 1 anh that |
+| `services/paddleocr/verify_web_preview.py` | Verify qua Web — bi `tools/OcrUiVerify` thay the |
+| `SRC/UserManagement.Web/verify-details.ps1` | Kiem tra HTML trang Details, hardcode `localhost:5052`, ghi file `.html` ra `SRC/` |
+| `SRC/UserManagement.Api/UserManagement.Api.http` | File mau cua Visual Studio, con tro `weatherforecast` — endpoint da khong con ton tai |
+| `post-body.html` | HTML dump cua trang Details (da xoá `src/p-details-real.html` di kem) |
+
+**Di chuyen (khong xoa)**
+
+`luong-them-user-nhanh.md` -> `docs/luong-them-user-nhanh.md` — tai lieu **dang duoc
+`docs/UI-Spec.md` va `NOTES.md` tham chieu**; de o goc repo khong nhat quan.
+Da cap nhat ca 2 file tham chieu.
+
+**Giu lại**
+
+`docs/SRS_He_thong_Quan_ly_User_v2_0-v2.0-ORIGINAL.pdf` — tuy bi `.gitignore`
+bo qua nhung la **input bat buoc** cua pipeline PDF: `build_srs_pdf.py` ->
+`ensure_backup()` copy `OUT` -> `BACKUP`, va `apply_markers.py` doc tu `BACKUP`.
+Xoa file nay se lam `python tools/build_srs_pdf.py` sinh ra PDF sai.
+
+**Cap nhat `.gitignore`**
+
+Them `test-output.log` vao nhom Logs va `.pytest_cache/` vao nhom Python.
+
+**Kiem chung sau don dep**
+
+| Hanh muc | Ket qua |
+|---|---|
+| `dotnet build UserManagement.slnx` | 0 error |
+| `tests/UserManagement.Api.Tests` | 229/229 pass |
+| `tests/UserManagement.Web.Tests` | 112/112 pass |
+| Python syntax check (43 file `.py`) | 0 loi |
+| Import `section9` + `pdfkit` (pipeline PDF) | OK |
+| Quet duong dan `.py`/`.ps1`/`.csproj` trong `.md` | 0 tham chieu hong |
+| Kich thuoc repo (tru `bin`/`obj`/`node_modules`/`.git`) | 12.8 MB |

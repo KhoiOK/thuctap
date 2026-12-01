@@ -6,8 +6,9 @@ namespace UserManagement.Api.Data.Mongo.Documents;
 /// <summary>
 /// MongoDB document for the <c>users</c> collection.
 ///
-/// Field naming follows the camelCase convention used by the rest of the API so that the
-/// documents read like the JSON the API already exposes.
+/// Field naming keeps <b>PascalCase</b> (matching the C# property names) so the
+/// documents map onto the domain model without a convention pack; only <c>_id</c>
+/// follows the MongoDB convention.
 ///
 /// Type mapping (see <c>docs/MongoDB-Migration.md</c>):
 /// - <c>Id</c> is the BSON <c>_id</c> and is stored as the canonical string form of the

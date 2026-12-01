@@ -38,6 +38,7 @@ coverage*.json
 logs/
 logs-*.out
 logs-*.err
+test-output.log
 
 # ===== OS =====
 .DS_Store
@@ -51,6 +52,7 @@ tools/__pycache__/
 # ===== Python (services/paddleocr microservice) =====
 __pycache__/
 *.py[cod]
+.pytest_cache/
 services/paddleocr/.venv/
 
 # ===== Anh CCCD THAT (du lieu ca nhan) — KHONG BAO GIỜ COMMIT =====

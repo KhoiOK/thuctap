@@ -1,40 +1,51 @@
 # Database Design – User Management
 
-- **Database:** SQL Server
-- **ORM:** Entity Framework Core 10
-- **Approach:** Code-First + Migrations
+- **Database:** MongoDB 8.x
+- **Driver:** `MongoDB.Driver` 3.14.1 (strongly-typed repositories)
+- **Approach:** Document model + idempotent index creation on startup
 - **Timezone:** Lưu thời gian UTC
-- **Primary key:** GUID / `uniqueidentifier`
+- **Primary key:** string GUID (`_id`, canonical `"D"` format)
+
+> **Migration history:** this document was rewritten when the project moved from
+> SQL Server / EF Core 10 to MongoDB. The relational model it replaces is documented in
+> `docs/MongoDB-Migration.md`, together with the mapping of every column to its BSON
+> field and the runbook of the SQL Server → MongoDB migration.
 
 ## 1. Quy ước thiết kế
 
-1. Tên bảng và entity sử dụng PascalCase, số nhiều.
-2. Khóa chính GUID được sinh từ ứng dụng.
-3. Các trường thời gian dùng `datetime2` và lưu UTC, ngoại trừ ngày sinh/ngày cấp/ngày hết hạn dùng kiểu `date`.
-4. Enum lưu dạng số trong database, API truyền chuỗi.
-5. Database không lưu binary của ảnh.
-6. Đường dẫn ảnh lưu tương đối so với thư mục gốc FileStorage.
-7. Không dùng cascade delete cho quan hệ User–IdentityDocuments.
-8. User bị xóa mềm bằng `IsDeleted`.
-9. Email và số điện thoại chỉ phải duy nhất trong nhóm User chưa bị xóa.
-10. Mỗi User tối đa một giấy tờ cho mỗi loại.
+1. Tên collection dùng camelCase số nhiều (`users`, `identityDocuments`, `ocrExtractionResults`).
+2. Khóa chính GUID được sinh từ ứng dụng và lưu dạng **chuỗi** ở trường `_id`
+   (định dạng chuẩn `"D"`). Chuỗi được chọn để UUID không bị đổi trong lúc migrate
+   và để route binding `{id:guid}` của API không thay đổi.
+3. Các trường thời gian dùng **BSON Date** (UTC, độ chính xác mili-giây), ngoại trừ
+   ngày sinh / ngày cấp / ngày hết hạn dùng **chuỗi ISO `"yyyy-MM-dd"`** — BSON không
+   có kiểu "chỉ ngày" và một BSON date nửa đêm UTC bị lệch sang hôm trước ở múi giờ
+   âm.
+4. Enum lưu dạng số trong document, API truyền chuỗi.
+5. **Database không lưu binary của ảnh** — chỉ lưu Cloudinary public id.
+6. Không dùng cascade delete: `UserService` xóa tường minh các document phụ thuộc.
+7. User bị xóa mềm bằng `IsDeleted`.
+8. Email và số điện thoại chỉ phải duy nhất trong nhóm User chưa bị xóa.
+9. Mỗi User tối đa một giấy tờ cho mỗi loại.
+10. Tên trường trong document giữ **PascalCase** (khớp với tên thuộc tính C#) để
+    ánh xạ không cần ConventionPack; chỉ `_id` là ngoại lệ theo quy ước của MongoDB.
 
-## 2. Bảng Users
+## 2. Collection `users`
 
-| Cột | SQL Server | Null | Ràng buộc / mô tả |
+| Trường | Kiểu BSON | Null | Ràng buộc / mô tả |
 |---|---|---|---|
-| Id | uniqueidentifier | No | PK, sinh ở ứng dụng |
-| FullName | nvarchar(100) | No | Họ tên |
-| FullNameSearch | nvarchar(100) | No | Họ tên chuẩn hóa để tìm kiếm không dấu |
-| Email | nvarchar(255) | No | Lưu chữ thường |
-| PhoneNumber | varchar(15) | No | Số điện thoại đã chuẩn hóa |
-| DateOfBirth | date | Yes | Ngày sinh |
-| Gender | tinyint | Yes | 1=Male, 2=Female, 3=Other |
-| Address | nvarchar(500) | Yes | Địa chỉ |
-| IsDeleted | bit | No | Default 0 |
-| DeletedAt | datetime2 | Yes | Thời điểm xóa mềm UTC |
-| CreatedAt | datetime2 | No | Thời điểm tạo UTC |
-| UpdatedAt | datetime2 | Yes | Thời điểm cập nhật UTC |
+| `_id` | string (GUID "D") | No | PK, sinh ở ứng dụng |
+| FullName | string | No | Họ tên |
+| FullNameSearch | string | No | Họ tên chuẩn hóa để tìm kiếm không dấu |
+| Email | string | No | Lưu chữ thường |
+| PhoneNumber | string | No | Số điện thoại đã chuẩn hóa |
+| DateOfBirth | string (`yyyy-MM-dd`) | Yes | Ngày sinh |
+| Gender | int32 | Yes | 1=Male, 2=Female, 3=Other |
+| Address | string | Yes | Địa chỉ |
+| IsDeleted | bool | No | `false` mặc định |
+| DeletedAt | Date (UTC) | Yes | Thời điểm xóa mềm UTC |
+| CreatedAt | Date (UTC) | No | Thời điểm tạo UTC |
+| UpdatedAt | Date (UTC) | Yes | Thời điểm cập nhật UTC |
 
 ### 2.1. Chuẩn hóa FullNameSearch
 
@@ -63,20 +74,26 @@ Không dùng giá trị do Frontend gửi để gán trực tiếp cho `FullName
 - Lưu giá trị chuẩn hóa.
 - Unique index chỉ áp dụng cho User chưa xóa.
 
-## 3. Bảng IdentityDocuments
+## 3. Collection `identityDocuments`
 
-| Cột | SQL Server | Null | Ràng buộc / mô tả |
+| Trường | Kiểu BSON | Null | Ràng buộc / mô tả |
 |---|---|---|---|
-| Id | uniqueidentifier | No | PK, sinh ở ứng dụng |
-| UserId | uniqueidentifier | No | FK → Users.Id |
-| DocumentType | tinyint | No | 1=CCCD, 2=CMND, 3=Passport |
-| DocumentNumber | varchar(20) | No | Số giấy tờ đã chuẩn hóa |
-| IssuedDate | date | Yes | Ngày cấp |
-| ExpiryDate | date | Yes | Ngày hết hạn |
-| FrontImagePath | nvarchar(500) | No | Đường dẫn tương đối ảnh trước/trang thông tin |
-| BackImagePath | nvarchar(500) | Yes | Null với Passport |
-| CreatedAt | datetime2 | No | Thời điểm tạo UTC |
-| UpdatedAt | datetime2 | Yes | Thời điểm cập nhật UTC |
+| `_id` | string (GUID "D") | No | PK, sinh ở ứng dụng |
+| UserId | string (GUID "D") | No | Tham chiếu `users._id` |
+| DocumentType | int32 | No | 1=CCCD, 2=CMND, 3=Passport |
+| DocumentNumber | string | No | Số giấy tờ đã chuẩn hóa |
+| IssuedDate | string (`yyyy-MM-dd`) | Yes | Ngày cấp |
+| ExpiryDate | string (`yyyy-MM-dd`) | Yes | Ngày hết hạn |
+| FrontImagePublicId | string | No | Cloudinary public id ảnh trước/trang thông tin |
+| BackImagePublicId | string | Yes | Null với Passport |
+| FrontImageVersion | int64 | Yes | Cloudinary version, dùng để dựng ETag |
+| BackImageVersion | int64 | Yes | Cloudinary version |
+| FrontImageWidth | int32 | Yes | Metadata hiển thị |
+| FrontImageHeight | int32 | Yes | Metadata hiển thị |
+| BackImageWidth | int32 | Yes | Metadata hiển thị |
+| BackImageHeight | int32 | Yes | Metadata hiển thị |
+| CreatedAt | Date (UTC) | No | Thời điểm tạo UTC |
+| UpdatedAt | Date (UTC) | Yes | Thời điểm cập nhật UTC |
 
 ### 3.1. Quy tắc DocumentType
 
@@ -92,105 +109,198 @@ Không dùng giá trị do Frontend gửi để gán trực tiếp cho `FullName
 - CCCD: đúng 12 chữ số.
 - CMND: 9 hoặc 12 chữ số.
 - Passport: chuyển chữ hoa, 6–9 ký tự chữ cái hoặc số.
-- Số giấy tờ phải duy nhất theo cặp `(DocumentType, DocumentNumber)`.
+- Số giấy tờ phải duy nhất theo cặp `(DocumentType, DocumentNumber)` **trên toàn hệ thống**.
 - Việc kiểm tra phải được thực hiện ở Backend và bảo vệ bằng unique index trong database.
 
-## 4. Quan hệ
+## 4. Collection `ocrExtractionResults`
+
+Audit trail của các lần quét OCR. Dùng để `confirm` một lần quét và để job dọn dẹp
+xóa ảnh tạm (BR-15).
+
+| Trường | Kiểu BSON | Null | Ràng buộc / mô tả |
+|---|---|---|---|
+| `_id` | string (GUID "D") | No | PK |
+| UserId | string (GUID "D") | No | Tham chiếu `users._id` |
+| ScanId | string (GUID "D") | No | Handle công khai của lần quét, unique toàn hệ thống |
+| DocumentType | int32 | No | 1=CCCD, 2=CMND, 3=Passport |
+| Status | int32 | No | Trạng thái lần quét (Completed / Failed / Confirmed / Expired) |
+| FrontImagePublicId | string | Yes | Ảnh tạm trong thư mục `tmp/` |
+| BackImagePublicId | string | Yes | Ảnh tạm trong thư mục `tmp/` |
+| DocumentId | string (GUID "D") | Yes | Giấy tờ được tạo từ lần quét |
+| RawResult | string | Yes | JSON thô của engine OCR |
+| ExtractedFields | string | Yes | JSON các trường đã trích xuất |
+| ProcessingTimeMs | int32 | Yes | Thời gian xử lý |
+| ErrorMessage | string | Yes | Thông báo lỗi |
+| CreatedAt | Date (UTC) | No | Thời điểm tạo UTC |
+| ExpiresAt | Date (UTC) | Yes | Hạn xóa ảnh tạm |
+
+## 5. Quan hệ
 
 ```text
-Users
+users
   |
   | 1
   |
   | 0..3
   v
-IdentityDocuments
+identityDocuments
+
+users
+  |
+  | 1
+  |
+  | 0..n
+  v
+ocrExtractionResults
 ```
 
 - Một User có từ 0 đến 3 IdentityDocuments.
-- `IdentityDocuments.UserId` tham chiếu `Users.Id`.
-- Dùng `ON DELETE RESTRICT`/`NO ACTION`, không dùng cascade.
-- Việc xóa giấy tờ và file ảnh do Service xử lý rõ ràng.
-- Xóa mềm User không xóa dòng Users khỏi database.
+- `identityDocuments.UserId` tham chiếu `users._id`.
+- **MongoDB không có foreign key.** Tính toàn vẹn tham chiếu do tầng ứng dụng đảm bảo:
+  `UserService.SoftDeleteAsync` xóa tường minh các document phụ thuộc trong cùng một
+  transaction.
+- Xóa mềm User không xóa document `users` khỏi database.
 
-## 5. Index và constraint
+## 6. Index và constraint
 
-| Tên | Bảng/cột | Loại | Điều kiện/mục đích |
+| Tên | Collection / trường | Loại | Điều kiện / mục đích |
 |---|---|---|---|
-| PK_Users | Users(Id) | Primary key | Định danh User |
-| UX_Users_Email | Users(Email) | Unique filtered | `IsDeleted = 0` |
-| UX_Users_PhoneNumber | Users(PhoneNumber) | Unique filtered | `IsDeleted = 0` |
-| IX_Users_FullName | Users(FullName, Id) | Nonclustered filtered | `IsDeleted = 0`, hỗ trợ sắp xếp |
-| IX_Users_CreatedAt | Users(CreatedAt, Id) | Nonclustered filtered | `IsDeleted = 0`, sắp xếp mặc định |
-| PK_IdentityDocuments | IdentityDocuments(Id) | Primary key | Định danh giấy tờ |
-| UX_IdentityDocuments_UserId_DocumentType | IdentityDocuments(UserId, DocumentType) | Unique | Tối đa một loại giấy tờ/User |
-| UX_IdentityDocuments_Type_Number | IdentityDocuments(DocumentType, DocumentNumber) | Unique | Số giấy tờ duy nhất theo loại |
-| FK_IdentityDocuments_Users | IdentityDocuments(UserId) | Foreign key | Tham chiếu Users.Id, không cascade |
+| `_id_` | users(_id) | Primary key | Định danh User |
+| UX_Users_Email | users(Email) | Unique **partial** | `isDeleted = false` |
+| UX_Users_PhoneNumber | users(PhoneNumber) | Unique **partial** | `isDeleted = false` |
+| IX_Users_FullName | users(FullName, _id) | Compound | Hỗ trợ sắp xếp theo tên |
+| IX_Users_CreatedAt | users(CreatedAt, _id) | Compound | Sắp xếp mặc định (`createdAt desc`) |
+| IX_Users_Email_Active | users(Email) | Single field | Hỗ trợ phần equality của truy vấn tìm kiếm |
+| IX_Users_IsDeleted | users(IsDeleted) | Single field | Hỗ trợ filter "chỉ user đang hoạt động" |
+| `_id_` | identityDocuments(_id) | Primary key | Định danh giấy tờ |
+| UX_IdentityDocuments_UserId_DocumentType | identityDocuments(UserId, DocumentType) | Unique | Tối đa một loại giấy tờ / User |
+| UX_IdentityDocuments_Type_Number | identityDocuments(DocumentType, DocumentNumber) | Unique | Số giấy tờ duy nhất theo loại, toàn hệ thống |
+| IX_IdentityDocuments_UserId | identityDocuments(UserId) | Single field | Liệt kê giấy tờ của một User |
+| `_id_` | ocrExtractionResults(_id) | Primary key | Định danh bản ghi quét |
+| UX_OcrExtractionResults_ScanId | ocrExtractionResults(ScanId) | Unique | Handle công khai của lần quét |
+| IX_OcrExtractionResults_UserId_CreatedAt | ocrExtractionResults(UserId, CreatedAt desc) | Compound | Lịch sử quét của User |
+| IX_OcrExtractionResults_Status_ExpiresAt | ocrExtractionResults(Status, ExpiresAt) | Compound | Drove job dọn dẹp (BR-15) |
 
-### 5.1. Global query filter
+Toàn bộ index được tạo bởi `MongoIndexInitializer` khi ứng dụng khởi động. Thao tác
+`createIndex` của MongoDB là **idempotent** nên có thể gọi lại ở mọi lần boot. Nếu
+tạo index thất bại, ứng dụng vẫn khởi động (ghi log lỗi) để vận hành viên có thể
+kết nối và sửa.
 
-Entity User phải có global query filter:
+### 6.1. Partial unique index (soft delete)
+
+EF Core không có khái niệm "global query filter" cho MongoDB, nên hai cơ chế tương
+đương được dùng:
+
+**a) Filter "chỉ user đang hoạt động"** — repository luôn thêm điều kiện
+`IsDeleted == false` vào mọi truy vấn thông thường:
 
 ```csharp
-builder.HasQueryFilter(u => !u.IsDeleted);
+private static FilterDefinition<UserDocument> ActiveFilter
+    => Builders<UserDocument>.Filter.Eq(u => u.IsDeleted, false);
 ```
 
-Các truy vấn thông thường không trả User đã xóa. Những nghiệp vụ đặc biệt cần truy cập dữ liệu đã xóa phải được xem xét rõ ràng, không được vô tình bỏ qua filter.
+**b) Unique index có điều kiện** — `partialFilterExpression` loại các document đã
+xóa mềm khỏi ràng buộc duy nhất:
 
-### 5.2. Filtered unique index
-
-Email và PhoneNumber phải sử dụng filtered unique index tương đương:
-
-```sql
-CREATE UNIQUE INDEX UX_Users_Email
-ON Users(Email)
-WHERE IsDeleted = 0;
-
-CREATE UNIQUE INDEX UX_Users_PhoneNumber
-ON Users(PhoneNumber)
-WHERE IsDeleted = 0;
-```
-
-Tạo index qua EF Core Migration. Không chỉ kiểm tra trùng ở tầng ứng dụng vì có thể xảy ra request đồng thời.
-
-## 6. Lưu trữ ảnh
-
-### 6.1. Cấu hình
-
-```json
+```csharp
+new CreateIndexOptions<UserDocument>
 {
-  "FileStorage": {
-    "RootPath": "D:\\AppData\\UserManagement",
-    "MaxFileSizeBytes": 5242880,
-    "MaxRequestBodyBytes": 11534336
-  }
+    Name = "UX_Users_Email",
+    Unique = true,
+    PartialFilterExpression = Builders<UserDocument>.Filter.Eq(u => u.IsDeleted, false)
 }
 ```
 
-Đây là ví dụ cấu hình. Môi trường triển khai phải chọn thư mục có quyền ghi phù hợp, không nằm trong `wwwroot`.
+Đây là tương đương chính xác của:
 
-### 6.2. Cấu trúc thư mục
+```sql
+CREATE UNIQUE INDEX UX_Users_Email ON Users(Email) WHERE IsDeleted = 0;
+```
+
+Những nghiệp vụ đặc biệt cần truy cập dữ liệu đã xóa phải gọi rõ ràng
+`GetByIdAsync(id, includeDeleted: true)` — không được vô tình bỏ qua filter.
+
+> **Lưu ý về `isDeleted`:** cờ này là `bool` không nullable và luôn được ghi tường
+> minh, nên `partialFilterExpression` không bao giờ âm thầm bỏ sót document. Tương
+> tự, `email` và `phoneNumber` là chuỗi không rỗng — một chuỗi rỗng vẫn là một giá
+> trị khác `null`, nên không tạo lỗ hổng "nhiều giá trị thiếu".
+
+### 6.2. Không chỉ kiểm tra trùng ở tầng ứng dụng
+
+`UserService` kiểm tra trùng trước khi ghi để trả về thông báo lỗi thân thiện
+(409), **nhưng** ràng buộc thật sự do unique index của MongoDB bảo vệ — hai request
+đồng thời có thể cùng vượt qua bước kiểm tra trong ứng dụng. `GlobalExceptionHandler`
+bắt `MongoWriteException` / `MongoBulkWriteException` có category `DuplicateKey` và
+trả về HTTP 409 mà không làm lộ tên index hay giá trị bị trùng.
+
+## 7. Tìm kiếm, phân trang và sắp xếp
+
+| Khía cạnh | SQL Server (cũ) | MongoDB (mới) |
+|---|---|---|
+| Tìm theo tên | `FullNameSearch LIKE '%kw%'` (collation không phân biệt hoa thường) | `Regex(FullNameSearch, /kw/i)` |
+| Tìm theo email | `Email LIKE '%kw%'` | `Regex(Email, /kw/i)` |
+| Tìm theo SĐT | `PhoneNumber = @p OR PhoneNumber LIKE '%kw%'` | `Regex(PhoneNumber, /kw/i)` + `In(PhoneNumber, candidates)` |
+| Sắp xếp | `ORDER BY FullName, Id` | `Sort.FullName, Sort.Id` |
+| Phân trang | `OFFSET @skip ROWS FETCH NEXT @take` | `Skip(n).Limit(n)` |
+| Đếm | `COUNT(*)` | `CountDocuments(filter)` |
+
+- Từ khóa được `Regex.Escape` trước khi đưa vào regex để ký tự đặc biệt được so
+  khớp theo nghĩa đen, giống hành vi của `LIKE`.
+- Chuẩn hóa từ khóa (bỏ dấu, chữ thường) giống hệt bản SQL Server.
+- `_id` luôn là khóa sắp xếp thứ hai để phân trang **ổn định và xác định**.
+- Số giấy tờ của từng dòng trong bảng được lấy bằng **một** aggregation `$group`
+  (`IIdentityDocumentRepository.CountByUsersAsync`) — bản SQL Server dùng JOIN + GROUP BY.
+
+## 8. Giao dịch đa document
+
+MongoDB chỉ hỗ trợ multi-document transaction trên **replica set** hoặc **sharded
+cluster**; một `mongod` standalone không hỗ trợ.
+
+`MongoTransactionRunner` dò server một lần bằng lệnh `hello`:
+
+- Có `setName` (replica set) hoặc `msg == "isdbgrid"` (sharded) → dùng
+  `IClientSessionHandle.WithTransactionAsync` với `readConcern: Snapshot`,
+  `writeConcern: Majority`, `readPreference: Primary`.
+- Không có → chạy tuần tự và **bù trừ** (compensating strategy): các bước ghi được
+  sắp xếp để bước có thể hoàn tác đến trước, và nếu bước cuối thất bại thì các
+  bước trước được ghi log cảnh báo để vận hành viên kiểm tra.
+
+Các thao tác nhiều collection của ứng dụng:
+
+| Nghiệp vụ | Các collection bị ghi |
+|---|---|
+| Xóa mềm User | `users`, `identityDocuments`, `ocrExtractionResults` |
+| Confirm một lần quét OCR | `identityDocuments`, `ocrExtractionResults` |
+
+## 9. Lưu trữ ảnh
+
+### 9.1. Nguyên tắc
+
+**MongoDB không bao giờ lưu binary ảnh.** Collection `identityDocuments` chỉ giữ
+Cloudinary public id (`FrontImagePublicId`, `BackImagePublicId`) cùng version và kích
+thước để dựng ETag.
+
+### 9.2. Cấu trúc thư mục trên Cloudinary
 
 ```text
-{RootPath}/
+user-management/
   identity-documents/
     {userId}/
-      {documentId}-front-{guid}.jpg
-      {documentId}-back-{guid}.png
+      {documentId}/
+        front-{guid}
+        back-{guid}
+  tmp/
+    {scanId}/
+      front-{guid}
+      back-{guid}
 ```
 
 - `{guid}` được sinh mới cho mỗi lần upload.
 - Extension chỉ được xác định từ nội dung ảnh đã xác minh.
 - Không dùng tên file client gửi để xây dựng đường dẫn.
-- Đường dẫn lưu DB là tương đối so với RootPath.
+- Đường dẫn lưu trong DB là public id tương đối so với folder gốc.
 
-Ví dụ:
-
-```text
-identity-documents/3f2b.../9c1d...-front-7a40....jpg
-```
-
-### 6.3. Quy tắc upload
+### 9.3. Quy tắc upload
 
 - JPG/JPEG/PNG.
 - Tối đa 5 MB mỗi ảnh.
@@ -201,76 +311,103 @@ identity-documents/3f2b.../9c1d...-front-7a40....jpg
 - Không tải toàn bộ ảnh lớn vào bộ nhớ nếu có thể xử lý bằng stream.
 - Không để đường dẫn file vật lý xuất hiện trong API response.
 
-### 6.4. Thứ tự ghi và xóa
+### 9.4. Thứ tự ghi và xóa
 
 **Thêm giấy tờ**
 
 1. Validate metadata và file.
-2. Ghi file mới.
-3. Tạo bản ghi trong transaction.
-4. Commit.
-5. Nếu DB thất bại, rollback và xóa file mới.
+2. Ghi file mới lên Cloudinary.
+3. Ghi document vào MongoDB (trong transaction).
+4. Nếu ghi DB thất bại, xóa file mới.
 
 **Thay ảnh**
 
 1. Ghi file mới.
-2. Cập nhật đường dẫn trong DB.
-3. Commit.
-4. Xóa file cũ.
-5. Nếu DB thất bại, xóa file mới và giữ ảnh cũ.
+2. Cập nhật public id trong MongoDB.
+3. Xóa file cũ.
+4. Nếu cập nhật DB thất bại, xóa file mới và giữ ảnh cũ.
 
 **Xóa giấy tờ/User**
 
-1. Xóa bản ghi giấy tờ hoặc đánh dấu User đã xóa.
-2. Commit database.
-3. Xóa file liên quan.
-4. Nếu xóa file thất bại, ghi log và xử lý dọn dẹp sau.
+1. Xóa document giấy tờ (hoặc đánh dấu User đã xóa).
+2. Commit transaction.
+3. Xóa asset liên quan.
+4. Nếu xóa asset thất bại, ghi log và xử lý dọn dẹp sau.
 
-## 7. Thời gian
+## 10. Thời gian
 
-- Lưu CreatedAt, UpdatedAt, DeletedAt theo UTC.
-- Dùng `DateTime.UtcNow` hoặc `TimeProvider` được inject để thuận tiện kiểm thử.
-- Ngày sinh, ngày cấp, ngày hết hạn dùng `DateOnly` ở C# nếu phù hợp.
+- Lưu `CreatedAt`, `UpdatedAt`, `DeletedAt` theo UTC dưới dạng BSON Date.
+- Dùng `TimeProvider` được inject để thuận tiện kiểm thử.
+- Ngày sinh, ngày cấp, ngày hết hạn dùng `DateOnly` ở C# và lưu thành chuỗi ISO
+  `"yyyy-MM-dd"` trong MongoDB.
 - Chuyển đổi UTC+7 chỉ ở lớp hiển thị.
-- Khi kiểm tra ngày hết hạn, sử dụng ngày hiện tại theo múi giờ nghiệp vụ `Asia/Ho_Chi_Minh`.
+- Khi kiểm tra ngày hết hạn, sử dụng ngày hiện tại theo múi giờ nghiệp vụ
+  `Asia/Ho_Chi_Minh`.
 
-## 8. Entity và cấu hình EF Core
+> Bản SQL Server lưu `datetime2` không có múi giờ và ứng dụng luôn ghi UTC, nên giá
+> trị là **cùng một thời điểm**; bản MongoDB chỉ làm rõ thêm bằng hậu tố `Z`.
 
-Các entity tối thiểu:
+## 11. Lớp dữ liệu và cấu hình
 
-- `User`
-- `IdentityDocument`
+### 11.1. Document POCO
 
-Các lớp cấu hình:
+| Lớp | Collection |
+|---|---|
+| `UserDocument` | `users` |
+| `IdentityDocumentDocument` | `identityDocuments` |
+| `OcrExtractionResultDocument` | `ocrExtractionResults` |
 
-- `UserConfiguration : IEntityTypeConfiguration<User>`
-- `IdentityDocumentConfiguration : IEntityTypeConfiguration<IdentityDocument>`
+### 11.2. Repository (tầng truy cập dữ liệu duy nhất)
 
-DbContext:
+| Interface | Implementation |
+|---|---|
+| `IUserRepository` | `UserRepository` |
+| `IIdentityDocumentRepository` | `IdentityDocumentRepository` |
+| `IOcrExtractionResultRepository` | `OcrExtractionResultRepository` |
 
-- `ApplicationDbContext`
-- Khai báo DbSet cho Users và IdentityDocuments.
-- Áp dụng cấu hình bằng `ApplyConfigurationsFromAssembly`.
-- Thiết lập quan hệ và delete behavior.
-- Thiết lập filtered unique index bằng Fluent API.
+Service **không** bao giờ gọi trực tiếp lên driver — mọi truy vấn MongoDB nằm trong
+repository. Các method nhận `IClientSessionHandle?` để service có thể gom nhiều ghi
+vào một transaction.
 
-## 9. Migration và khởi tạo
+### 11.3. Ánh xạ
 
-- Sử dụng EF Core 10.
-- Không sửa trực tiếp database production bằng tay.
-- Mọi thay đổi schema phải có Migration.
-- Migration đầu tiên tạo đủ bảng, index, constraint và quan hệ.
-- README phải hướng dẫn `dotnet ef migrations add InitialCreate` và `dotnet ef database update`.
+`MongoMappings` là nơi duy nhất chuyển đổi giữa entity và document:
+
+- `ToDocument()` / `ToEntity()` cho ba loại dữ liệu.
+- `ToDateOnlyString()` / `ToDateOnly()` cho `DateOnly`.
+- `ToUtc()` cho `DateTime`.
+
+Giữ toàn bộ ánh xạ ở một chỗ bảo đảm hai biểu diễn không bị lệch nhau và làm thay
+đổi "một dòng" (ví dụ thêm một cột) trở nên dễ thấy.
+
+### 11.4. Cấu hình
+
+| Khóa | Ý nghĩa |
+|---|---|
+| `ConnectionStrings:MongoDb` | Connection string (không bao giờ commit) |
+| `MONGODB_URI` | Biến môi trường, ưu tiên cao hơn connection string |
+| `MongoDb:DatabaseName` | Tên database, mặc định `UserManagementDb` |
+| `MongoDb:ServerSelectionTimeoutSeconds` | Thời gian chờ chọn server, mặc định 30 |
+| `MongoDb:ConnectTimeoutSeconds` | Timeout socket, mặc định 15 |
+| `MongoDb:EnsureIndexesOnStartup` | Tạo index khi khởi động, mặc định `true` |
+
+## 12. Khởi tạo
+
+- Không dùng migration script: MongoDB schemaless, index được tạo idempotent bởi
+  `MongoIndexInitializer`.
 - Không tự động xóa database khi ứng dụng khởi động.
+- Dữ liệu từ SQL Server được chuyển bằng công cụ `tools/SqlToMongoMigrator`
+  (xem `docs/MongoDB-Migration.md`).
 
-## 10. Tiêu chí nghiệm thu database
+## 13. Tiêu chí nghiệm thu database
 
-- Tạo database mới được từ Migration.
-- Đủ bảng và trường như tài liệu.
-- Unique index hoạt động đúng.
+- Ba collection được tạo với đúng các trường như tài liệu.
+- Unique partial index hoạt động đúng: email trùng bị từ chối, nhưng email của user
+  đã xóa mềm thì dùng lại được.
 - User đã xóa không xuất hiện trong truy vấn thông thường.
 - Mỗi User không thể có hai giấy tờ cùng loại.
-- Không thể đăng ký trùng số giấy tờ theo loại.
-- Xóa User không cascade ngoài ý muốn.
+- Không thể đăng ký trùng số giấy tờ theo loại, kể cả giữa hai User khác nhau.
+- Xóa User xóa tường minh các giấy tờ và bản ghi quét OCR.
 - Database chỉ lưu đường dẫn ảnh, không lưu binary ảnh.
 - Tất cả thời điểm được lưu UTC.
+- Chạy lại công cụ migrate không tạo dữ liệu trùng (idempotent).

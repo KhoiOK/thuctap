@@ -101,7 +101,7 @@ chất lượng dữ liệu (gõ sai số giấy tờ, sai ngày sinh).
 │           └───────▶│ CloudinaryStorage │──────┼──▶ Cloudinary API
 │                    └──────────────────┘       │
 │                     ┌──────────────────┐       │
-│                     │  SQL Server      │──────┼──▶ IdentityDocuments
+│                     │   MongoDB        │──────┼──▶ IdentityDocuments
 │                     └──────────────────┘       │
 └───────────────────────────────────────────────┘
 ```
@@ -114,7 +114,7 @@ chất lượng dữ liệu (gõ sai số giấy tờ, sai ngày sinh).
 | `UserManagement.Api` | Validate file, orchestrate OCR + Cloudinary, quản lý transaction, ghi DB |
 | `PaddleOCR` | Chỉ đọc text từ ảnh, trả về raw text + bounding box. **Không** hiểu nghiệp vụ CCCD |
 | `Cloudinary` | Lưu, biến đổi và phân phối ảnh |
-| `SQL Server` | Metadata, `public_id`, kết quả OCR đã chuẩn hóa |
+| `MongoDB` | Metadata, `public_id`, kết quả OCR đã chuẩn hóa |
 
 > **Nguyên tắc:** Backend là nguồn xác thực cuối cùng. Mọi giá trị OCR đều là
 > **dữ liệu gợi ý**, không bao giờ được tin cậy tuyệt đối. Giá trị OCR phải đi qua
@@ -775,28 +775,32 @@ Cache-Control: private, no-cache
 
 ## 6. Đặc tả dữ liệu
 
-### 6.1. Bảng `IdentityDocuments` — thay đổi
+> **Lưu ý (v2.0):** Hệ thống đã chuyển từ SQL Server sang **MongoDB**. Nội dung dưới
+> đây được diễn đạt lại theo mô hình document/collection. Xem `docs/Database-Design.md`
+> và `docs/MongoDB-Migration.md` để biết ánh xạ chi tiết từ cây bảng SQL sang collection.
 
-| Cột | Kiểu | Null | Thay đổi |
+### 6.1. Collection `identityDocuments` — thay đổi
+
+| Trường | Kiểu BSON | Bắt buộc | Thay đổi |
 |---|---|---|---|
-| `Id` | uniqueidentifier | No | — |
-| `UserId` | uniqueidentifier | No | — |
-| `DocumentType` | tinyint | No | — |
-| `DocumentNumber` | varchar(20) | No | — |
-| `IssuedDate` | date | Yes | — |
-| `ExpiryDate` | date | Yes | — |
-| ~~`FrontImagePath`~~ | ~~nvarchar(500)~~ | ~~No~~ | **BỎ** → thay bằng `FrontImagePublicId` |
-| ~~`BackImagePath`~~ | ~~nvarchar(500)~~ | ~~Yes~~ | **BỎ** → thay bằng `BackImagePublicId` |
-| `FrontImagePublicId` | nvarchar(500) | No | **MỚI** — Cloudinary public_id |
-| `BackImagePublicId` | nvarchar(500) | Yes | **MỚI** — null với Passport |
-| `FrontImageVersion` | bigint | Yes | **MỚI** — version Cloudinary, dùng cho ETag |
-| `BackImageVersion` | bigint | Yes | **MỚI** |
-| `FrontImageWidth` | int | Yes | **MỚI** — metadata hiển thị |
-| `FrontImageHeight` | int | Yes | **MỚI** |
-| `BackImageWidth` | int | Yes | **MỚI** |
-| `BackImageHeight` | int | Yes | **MỚI** |
-| `CreatedAt` | datetime2 | No | — |
-| `UpdatedAt` | datetime2 | Yes | — |
+| `_id` | string (GUID) | Có | Khoá chính, sinh ở ứng dụng |
+| `userId` | string (GUID) | Có | Tham chiếu `users._id` |
+| `documentType` | int32 | Có | 1=CCCD, 2=CMND, 3=Passport |
+| `documentNumber` | string | Có | ≤ 20 ký tự |
+| `issuedDate` | string (`yyyy-MM-dd`) | Không | Ngày cấp |
+| `expiryDate` | string (`yyyy-MM-dd`) | Không | Ngày hết hạn |
+| ~~`frontImagePath`~~ | — | — | **BỎ** → thay bằng `frontImagePublicId` |
+| ~~`backImagePath`~~ | — | — | **BỎ** → thay bằng `backImagePublicId` |
+| `frontImagePublicId` | string | Có | **MỚI** — Cloudinary public_id |
+| `backImagePublicId` | string | Không | **MỚI** — null với Passport |
+| `frontImageVersion` | int64 | Không | **MỚI** — version Cloudinary, dùng cho ETag |
+| `backImageVersion` | int64 | Không | **MỚI** |
+| `frontImageWidth` | int32 | Không | **MỚI** — metadata hiển thị |
+| `frontImageHeight` | int32 | Không | **MỚI** |
+| `backImageWidth` | int32 | Không | **MỚI** |
+| `backImageHeight` | int32 | Không | **MỚI** |
+| `createdAt` | date (UTC) | Có | — |
+| `updatedAt` | date (UTC) | Không | — |
 
 **Luật:**
 
@@ -804,62 +808,52 @@ Cache-Control: private, no-cache
 - `BackImagePublicId` null **chỉ** khi `DocumentType = Passport`.
 - Không lưu URL Cloudinary đầy đủ trong DB (URL phụ thuộc `secure`/`type`/chữ ký).
 
-### 6.2. Bảng mới `OcrExtractionResults`
+### 6.2. Collection mới `ocrExtractionResults`
 
 Lưu lịch sử mỗi lần quét, phục vụ truy vết và cải thiện mô hình sau này.
 
 | Cột | Kiểu | Null | Mô tả |
 |---|---|---|---|
 | `Id` | uniqueidentifier | No | PK, sinh ở ứng dụng |
-| `UserId` | uniqueidentifier | No | FK → `Users.Id` |
-| `ScanId` | uniqueidentifier | No | ID lần quét (unique) |
-| `DocumentType` | tinyint | No | 1=CCCD, 2=CMND, 3=Passport |
-| `Status` | tinyint | No | 1=Completed, 2=Failed, 3=Confirmed, 4=Expired, 5=Discarded |
-| `FrontImagePublicId` | nvarchar(500) | Yes | Ảnh tạm (nếu upload thành công) |
-| `BackImagePublicId` | nvarchar(500) | Yes | Ảnh tạm |
-| `DocumentId` | uniqueidentifier | Yes | FK → `IdentityDocuments.Id`, null nếu chưa confirm |
-| `RawResult` | nvarchar(max) | Yes | JSON thô từ PaddleOCR (kèm rawText) |
-| `ExtractedFields` | nvarchar(max) | Yes | JSON đã chuẩn hóa |
-| `ProcessingTimeMs` | int | Yes | Thời gian xử lý |
-| `ErrorMessage` | nvarchar(1000) | Yes | Lý do thất bại |
-| `CreatedAt` | datetime2 | No | UTC |
-| `ExpiresAt` | datetime2 | Yes | Hạn dọn ảnh tạm (UTC), mặc định +24h |
+| `UserId` | string (GUID) | Có | Tham chiếu `users._id` |
+| `ScanId` | string (GUID) | Có | ID lần quét (unique) |
+| `DocumentType` | int32 | Có | 1=CCCD, 2=CMND, 3=Passport |
+| `Status` | int32 | Có | 1=Completed, 2=Failed, 3=Confirmed, 4=Expired, 5=Discarded |
+| `FrontImagePublicId` | string | Yes | Ảnh tạm (nếu upload thành công) |
+| `BackImagePublicId` | string | Yes | Ảnh tạm |
+| `DocumentId` | string (GUID) | Yes | Tham chiếu `identityDocuments._id`, null nếu chưa confirm |
+| `RawResult` | string | Yes | JSON thô từ PaddleOCR (kèm rawText) |
+| `ExtractedFields` | string | Yes | JSON đã chuẩn hóa |
+| `ProcessingTimeMs` | int32 | Yes | Thời gian xử lý |
+| `ErrorMessage` | string | Yes | Lý do thất bại |
+| `CreatedAt` | date (UTC) | No | UTC |
+| `ExpiresAt` | date (UTC) | Yes | Hạn dọn ảnh tạm (UTC), mặc định +24h |
 
 **Index:**
 
 | Tên | Cột | Loại | Mục đích |
 |---|---|---|---|
-| `PK_OcrExtractionResults` | `Id` | Primary key | Định danh |
+| `PK_OcrExtractionResults` | `_id` | Primary key | Định danh |
 | `UX_OcrExtractionResults_ScanId` | `ScanId` | Unique | Tra cứu theo scanId |
-| `IX_OcrExtractionResults_UserId_CreatedAt` | `UserId`, `CreatedAt` | Nonclustered | Lịch sử quét theo user |
-| `IX_OcrExtractionResults_Status_ExpiresAt` | `Status`, `ExpiresAt` | Nonclustered | Job dọn ảnh tạm hết hạn |
-| `FK_OcrExtractionResults_Users` | `UserId` | FK | `ON DELETE NO_ACTION` |
-| `FK_OcrExtractionResults_IdentityDocuments` | `DocumentId` | FK | `ON DELETE SET NULL` |
+| `IX_OcrExtractionResults_UserId_CreatedAt` | `UserId`, `CreatedAt` | Compound | Lịch sử quét theo user |
+| `IX_OcrExtractionResults_Status_ExpiresAt` | `Status`, `ExpiresAt` | Compound | Job dọn ảnh tạm hết hạn |
 
-> **Quan hệ với `Users`:** dùng `NO_ACTION` (không cascade) để nhất quán với
-> `IdentityDocuments`. Khi xóa User, service phải dọn `OcrExtractionResults` cùng
-> các ảnh tạm còn sót.
+> **Quan hệ với `users`:** không cascade (tương đương `NO_ACTION` trong SQL Server).
+> Khi xóa User, service phải dọn `ocrExtractionResults` cùng các ảnh tạm còn sót.
 
-### 6.3. Index `IdentityDocuments` — không đổi
+### 6.3. Index `identityDocuments`
 
-Các index hiện có giữ nguyên:
+Các index hiện có giữ nguyên (chuyển sang partial unique index):
 `UX_IdentityDocuments_UserId_DocumentType`, `UX_IdentityDocuments_Type_Number`.
 
 ### 6.4. Migration
 
-```bash
-dotnet ef migrations add AddCloudinaryAndOcr \
-  --project src/UserManagement.Api \
-  --startup-project src/UserManagement.Api
-
-dotnet ef database update \
-  --project src/UserManagement.Api \
-  --startup-project src/UserManagement.Api
-```
+> **Lưu ý (v2.0):** Không còn EF Core migration. Dữ liệu được chuyển bằng công cụ
+> `tools/SqlToMongoMigrator`. Xem `docs/MongoDB-Migration.md`.
 
 **Migration gồm:**
 
-1. Tạo bảng `OcrExtractionResults` + index + FK.
+1. Tạo collection `ocrExtractionResults` + index.
 2. Thêm 6 cột mới vào `IdentityDocuments`.
 3. Đổi tên `FrontImagePath` → `FrontImagePublicId`, `BackImagePath` → `BackImagePublicId`
    (dùng `RenameColumn` để giữ dữ liệu).
@@ -1193,7 +1187,7 @@ numpy
 | R3 | OCR đọc sai → dữ liệu sai trong DB | 🟡 Trung bình | Auto-fill có badge + ngưỡng tin cậy + bắt buộc user review, không auto-save |
 | R4 | PaddleOCR nặng, chậm, cần GPU | 🟡 Trung bình | Timeout 30s, async job nếu cần, CPU-only mode cho dev, cache model trong container |
 | R5 | Chi phí Cloudinary (bandwidth + storage) | 🟡 Trung bình | `f_auto,q_auto`, `c_limit`, định dạng thumbnail cho danh sách, theo dõi usage |
-| R6 | Phụ thuộc thêm service → độ phức tạp vận hành | 🟡 Trung bình | `docker-compose` gộp API + Web + PaddleOCR + SQL Server; OCR bị fail thì app vẫn chạy |
+| R6 | Phụ thuộc thêm service → độ phức tạp vận hành | 🟡 Trung bình | `docker-compose` gộp API + Web + PaddleOCR + MongoDB; OCR bị fail thì app vẫn chạy |
 | R7 | Ảnh local cũ mất khi đổi hệ thống | 🟡 Trung bình | Công cụ migration không xóa file cũ, backup trước khi chạy |
 | R8 | URL Cloudinary có chữ ký hết hạn → ảnh hỏng trong cache | 🟢 Thấp | TTL ngắn (15–30 phút), hoặc dùng authenticated delivery không chữ ký theo thời gian |
 | R9 | Người dùng lạm dụng OCR để spam tài nguyên | 🟢 Thấp | Chưa có auth → giới hạn tần suất theo IP (đơn giản), giới hạn kích thước, timeout |

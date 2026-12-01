@@ -492,9 +492,9 @@ Cần đo cả hai phía (latency OCR **và** độ trễ health) trước khi c
 
 ### Kết quả đo (JSON)
 
-`bench-baseline.json`, `bench-after.json`, `bench-after-e2e.json`,
-`accuracy-baseline.json`, `accuracy-after.json`, `acc-baseline.json`,
-`acc-mobile_det.json`, `det-sweep.json`, `det-sweep2.json`.
+Các file kết quả đo (`bench-*.json`, `accuracy-*.json`, `acc-*.json`,
+`det-sweep*.json`) là **artifact sinh ra khi chạy**, không commit vào repo
+(xem `.gitignore`). Chạy lại `benchmark_ocr.py` / `measure_accuracy.py` để tạo lại.
 
 ---
 
