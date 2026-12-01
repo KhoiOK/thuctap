@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using System.Security.Claims;
 
@@ -58,11 +59,11 @@ public interface IWebSession
 /// The default <see cref="IWebSession"/>: an encrypted cookie plus two HTTP-only
 /// cookies that carry the tokens to the API.
 /// </summary>
-public sealed class WebSession : IWebSession
+public sealed class CookieWebSession : IWebSession
 {
     private readonly IHttpContextAccessor _httpContextAccessor;
 
-    public WebSession(IHttpContextAccessor httpContextAccessor)
+    public CookieWebSession(IHttpContextAccessor httpContextAccessor)
     {
         _httpContextAccessor = httpContextAccessor;
     }

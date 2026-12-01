@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using UserManagement.Web.Services;
 using UserManagement.Web.ViewModels.Users;
@@ -8,8 +9,14 @@ namespace UserManagement.Web.Controllers;
 /// <summary>
 /// UI-Spec §2: top-level controller for user-facing screens. Base route /Users.
 /// All data access goes through <see cref="IUsersApiClient"/>.
+///
+/// <para>
+/// <b>Authorization (Phase 1).</b> The whole controller requires a signed-in
+/// operator; the login page lives in the <see cref="AccountController"/>.
+/// </para>
 /// </summary>
 [Route("Users")]
+[Authorize]
 public class UsersController : Controller
 {
     private readonly IUsersApiClient _api;

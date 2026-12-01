@@ -22,21 +22,9 @@ builder.Services.AddAntiforgery(options =>
 // every API call by the API client, so the browser's JavaScript never touches a
 // credential.
 //
-// The cookie is signed with the SAME key as the API's JWT, so a cookie that was
-// tampered with is rejected.
+// The key management of the ASP.NET Core Data Protection is used for the cookie
+// ticket, so the cookie survives a restart of the process.
 // ---------------------------------------------------------------------------
-var cookieSigningKey = builder.Configuration["Auth:JwtSigningKey"]
-    ?? Environment.GetEnvironmentVariable("Auth__JwtSigningKey")
-    ?? string.Empty;
-
-if (string.IsNullOrWhiteSpace(cookieSigningKey))
-{
-    throw new InvalidOperationException(
-        "The cookie signing key is not configured. Set the environment variable " +
-        "'Auth__JwtSigningKey' (or the configuration key 'Auth:JwtSigningKey'). " +
-        "It must be the SAME value as the API's signing key.");
-}
-
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
     {
@@ -51,23 +39,20 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
         options.Cookie.IsEssential = true;
 
-        // The key protects the cookie from tampering. The same bytes are used as the
-        // HMAC key of the API's JWT signing.
-        options.DataProtectionProvider = Microsoft.AspNetCore.DataProtection.DataProtectionProvider.Create(
-            new Microsoft.AspNetCore.DataProtection.KeyManagement.InMemoryDataProtectionProviderConfiguration
-            {
-                SetApplicationName = "UserManagement.Web"
-            });
-
-        // A minimal, explicit key ring so the cookie survives a restart of the process.
-        options.CookieManager = null;
+        // The ticket is encrypted with the ASP.NET Core Data Protection. The keys are
+        // persisted by the framework (the user profile / the container's data folder),
+        // so the cookie survives a restart of the process. A tampered cookie is
+        // rejected by the protection.
+        //
+        // The `Auth:JwtSigningKey` is therefore only needed by the API - the web
+        // application authenticates AGAINST the API and never signs a token itself.
     });
 
 builder.Services.AddAuthorization();
 
 // The session of the signed-in operator (claims + token cookies).
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddScoped<IWebSession, WebSession>();
+builder.Services.AddScoped<IWebSession, CookieWebSession>();
 
 // Typed HttpClient for the Backend API. Base URL comes from configuration (Api:BaseUrl).
 var apiBaseUrl = builder.Configuration["Api:BaseUrl"]

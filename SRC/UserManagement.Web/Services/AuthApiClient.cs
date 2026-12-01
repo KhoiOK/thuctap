@@ -186,6 +186,7 @@ public sealed class AuthApiClient : IAuthApiClient
     }
 
     private async Task<T?> ReadAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken)
+        where T : class
     {
         if (!response.IsSuccessStatusCode)
         {

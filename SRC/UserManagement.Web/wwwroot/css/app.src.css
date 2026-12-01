@@ -661,6 +661,36 @@
 }
 
 /* ============================================================
+   AUTH SHELL — the login page (Phase 1)
+   ------------------------------------------------------------
+   The login page is a centered card on a soft gradient. It is
+   deliberately simpler than the application shell: there is no
+   sidebar and no data behind it.
+   ============================================================ */
+@layer components {
+  .auth-shell {
+    @apply min-h-full bg-surface-50 dark:bg-ink-950;
+    background-image:
+      radial-gradient(48rem 32rem at 12% -8%, rgb(79 70 229 / 0.10), transparent 62%),
+      radial-gradient(40rem 28rem at 92% 8%, rgb(99 102 241 / 0.10), transparent 60%);
+  }
+
+  .auth-main {
+    @apply min-h-full flex items-center justify-center px-4 py-10 sm:py-16;
+  }
+
+  .auth-card {
+    @apply w-full max-w-sm rounded-2xl bg-white dark:bg-ink-900 border border-surface-200 dark:border-ink-800
+           shadow-card p-6 sm:p-8;
+    animation: slide-up 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .auth-brand {
+    @apply flex flex-col items-center text-center mb-7;
+  }
+}
+
+/* ============================================================
    RESPONSIVE TABLE — stacked card layout on small screens
    ------------------------------------------------------------
    Tailwind emits utility classes in the `utilities` layer, which
