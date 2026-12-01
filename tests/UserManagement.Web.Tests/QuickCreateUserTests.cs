@@ -1,12 +1,10 @@
 using System.Net;
 using System.Text.Json;
 using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.PixelFormats;
-using UserManagement.Api.Data;
 using UserManagement.Web.Tests.Infrastructure;
 using Xunit;
 
@@ -113,8 +111,7 @@ public class QuickCreateUserTests : IAsyncLifetime
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var user = await db.Users.SingleOrDefaultAsync(u => u.FullName == "Nguyễn Tạo Nhanh");
+        var user = await MongoTestData.FindUserByFullNameAsync(scope.ServiceProvider, "Nguyễn Tạo Nhanh");
 
         user.Should().NotBeNull("the quick-create form must create the user through API-01.");
     }
@@ -137,11 +134,11 @@ public class QuickCreateUserTests : IAsyncLifetime
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var user = await db.Users.SingleOrDefaultAsync(u => u.FullName == "Nguyễn Không Giấy Tờ");
+        var user = await MongoTestData.FindUserByFullNameAsync(scope.ServiceProvider, "Nguyễn Không Giấy Tờ");
 
         user.Should().NotBeNull();
-        db.IdentityDocuments.Count(d => d.UserId == user!.Id).Should().Be(0);
+        var documents = await MongoTestData.FindDocumentsByUserAsync(scope.ServiceProvider, user!.Id);
+        documents.Should().BeEmpty();
     }
 
     [Fact]
@@ -182,8 +179,8 @@ public class QuickCreateUserTests : IAsyncLifetime
         html.Should().Contain(email, "the entered data must survive a failed submission.");
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        db.Users.Count(u => u.Email == email).Should().Be(1, "a duplicate user must not be created.");
+        var count = await MongoTestData.CountUsersByEmailAsync(scope.ServiceProvider, email);
+        count.Should().Be(1, "a duplicate user must not be created.");
     }
 
     [Fact]
@@ -248,9 +245,8 @@ public class QuickCreateUserTests : IAsyncLifetime
 
         using (var scope = _harness.ApiServices.CreateScope())
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var usersBefore = await db.Users.CountAsync();
-            var scansBefore = await db.OcrExtractionResults.CountAsync();
+            var usersBefore = await MongoTestData.CountAllAsync(scope.ServiceProvider);
+            var scansBefore = await MongoTestData.CountScansAsync(scope.ServiceProvider);
 
             using var form = new MultipartFormDataContent();
             form.Add(new StringContent(token), "__RequestVerificationToken");
@@ -267,10 +263,9 @@ public class QuickCreateUserTests : IAsyncLifetime
             var response = await _harness.WebClient.PostAsync("/Users/QuickCreate/OcrPreview", form);
             response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-            var db2 = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            (await db2.Users.CountAsync()).Should().Be(usersBefore,
+            (await MongoTestData.CountAllAsync(scope.ServiceProvider)).Should().Be(usersBefore,
                 "a preview must never create a user.");
-            (await db2.OcrExtractionResults.CountAsync()).Should().Be(scansBefore,
+            (await MongoTestData.CountScansAsync(scope.ServiceProvider)).Should().Be(scansBefore,
                 "a preview is not a scan: it must not leave a confirmable record behind.");
         }
     }
@@ -325,11 +320,11 @@ public class QuickCreateUserTests : IAsyncLifetime
         response.StatusCode.Should().Be(HttpStatusCode.OK, $"body: {body}");
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var user = await db.Users.SingleOrDefaultAsync(u => u.Email == email);
+        var user = await MongoTestData.FindUserByEmailAsync(scope.ServiceProvider, email);
 
         user.Should().NotBeNull("the user must be created.");
-        db.IdentityDocuments.Count(d => d.UserId == user!.Id).Should().Be(1,
+        var documents = await MongoTestData.FindDocumentsByUserAsync(scope.ServiceProvider, user!.Id);
+        documents.Should().HaveCount(1,
             "the identity document must be created together with the user.");
     }
 
@@ -362,10 +357,9 @@ public class QuickCreateUserTests : IAsyncLifetime
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var user = await db.Users.SingleOrDefaultAsync(u => u.Email == email);
+        var user = await MongoTestData.FindUserByEmailAsync(scope.ServiceProvider, email);
 
         user.Should().NotBeNull("the user must be kept: the user must not be created twice.");
-        db.Users.Count(u => u.Email == email).Should().Be(1);
+        (await MongoTestData.CountUsersByEmailAsync(scope.ServiceProvider, email)).Should().Be(1);
     }
 }

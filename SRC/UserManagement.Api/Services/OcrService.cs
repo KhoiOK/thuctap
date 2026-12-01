@@ -1,6 +1,7 @@
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using UserManagement.Api.Data;
+using MongoDB.Driver;
+using UserManagement.Api.Data.Mongo;
+using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.DTOs.Users;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Entities;
@@ -53,7 +54,10 @@ public interface IOcrService
 
 public class OcrService : IOcrService
 {
-    private readonly ApplicationDbContext _db;
+    private readonly IUserRepository _users;
+    private readonly IIdentityDocumentRepository _documents;
+    private readonly IOcrExtractionResultRepository _scans;
+    private readonly IMongoTransactionRunner _transactions;
     private readonly IPaddleOcrClient _ocrClient;
     private readonly ICloudinaryStorage _cloudinary;
     private readonly OcrNormalizer _normalizer;
@@ -64,7 +68,10 @@ public class OcrService : IOcrService
     private readonly TimeProvider _time;
 
     public OcrService(
-        ApplicationDbContext db,
+        IUserRepository users,
+        IIdentityDocumentRepository documents,
+        IOcrExtractionResultRepository scans,
+        IMongoTransactionRunner transactions,
         IPaddleOcrClient ocrClient,
         ICloudinaryStorage cloudinary,
         OcrNormalizer normalizer,
@@ -74,7 +81,10 @@ public class OcrService : IOcrService
         ILogger<OcrService> logger,
         TimeProvider time)
     {
-        _db = db;
+        _users = users;
+        _documents = documents;
+        _scans = scans;
+        _transactions = transactions;
         _ocrClient = ocrClient;
         _cloudinary = cloudinary;
         _normalizer = normalizer;
@@ -174,8 +184,7 @@ public class OcrService : IOcrService
                 ExpiresAt = startedAt.Add(_cloudinaryOptions.TemporaryImageLifetime)
             };
 
-            _db.OcrExtractionResults.Add(record);
-            await _db.SaveChangesAsync(cancellationToken);
+            await _scans.InsertAsync(record, cancellationToken: cancellationToken);
 
             return new OcrScanResponse(
                 scanId,
@@ -275,8 +284,7 @@ public class OcrService : IOcrService
         OcrConfirmRequest request,
         CancellationToken cancellationToken)
     {
-        var scan = await _db.OcrExtractionResults
-            .FirstOrDefaultAsync(r => r.ScanId == request.ScanId && r.UserId == userId, cancellationToken);
+        var scan = await _scans.GetByScanIdAsync(request.ScanId, userId, cancellationToken);
 
         if (scan is null)
         {
@@ -291,7 +299,7 @@ public class OcrService : IOcrService
         if (scan.ExpiresAt is { } expiry && expiry < _time.GetUtcNow().UtcDateTime)
         {
             scan.Status = OcrScanStatus.Expired;
-            await _db.SaveChangesAsync(cancellationToken);
+            await _scans.UpdateAsync(scan, cancellationToken: cancellationToken);
             throw new ValidationException(new Dictionary<string, string[]>
             {
                 ["scanId"] = new[] { "Phiên quét đã hết hạn. Vui lòng quét lại." }
@@ -409,14 +417,19 @@ public class OcrService : IOcrService
             CreatedAt = _time.GetUtcNow().UtcDateTime
         };
 
-        _db.IdentityDocuments.Add(doc);
         scan.Status = OcrScanStatus.Confirmed;
         scan.DocumentId = documentId;
         scan.ExpiresAt = null;
 
         try
         {
-            await _db.SaveChangesAsync(cancellationToken);
+            // The document insert and the scan update touch two collections, so they
+            // are grouped into one transaction when the deployment supports it.
+            await _transactions.ExecuteAsync(async (session, ct) =>
+            {
+                await _documents.InsertAsync(doc, session, ct);
+                await _scans.UpdateAsync(scan, session, ct);
+            }, cancellationToken);
         }
         catch
         {
@@ -440,11 +453,9 @@ public class OcrService : IOcrService
 
     private async Task EnsureUserExistsAsync(Guid userId, CancellationToken cancellationToken)
     {
-        var exists = await _db.Users
-            .AsNoTracking()
-            .AnyAsync(u => u.Id == userId, cancellationToken);
+        var exists = await _users.GetByIdAsync(userId, includeDeleted: false, cancellationToken);
 
-        if (!exists)
+        if (exists is null)
         {
             throw new NotFoundException("Người dùng không tồn tại hoặc đã bị xóa.");
         }
@@ -452,10 +463,7 @@ public class OcrService : IOcrService
 
     private async Task EnsureDocumentTypeSlotAvailableAsync(Guid userId, DocumentType type, CancellationToken cancellationToken)
     {
-        var exists = await _db.IdentityDocuments
-            .AnyAsync(d => d.UserId == userId && d.DocumentType == type, cancellationToken);
-
-        if (exists)
+        if (await _documents.ExistsForTypeAsync(userId, type, cancellationToken: cancellationToken))
         {
             throw new ConflictException("documentType",
                 $"Người dùng đã có giấy tờ loại {type}. Mỗi người dùng chỉ có một giấy tờ cho mỗi loại.");
@@ -467,10 +475,7 @@ public class OcrService : IOcrService
         var normalized = NormalizationHelpers.NormalizeDocumentNumber(type, documentNumber);
         // BR-11: the (DocumentType, DocumentNumber) pair is unique across the WHOLE
         // system, not per user - same rule as the manual create flow.
-        var exists = await _db.IdentityDocuments
-            .AnyAsync(d => d.DocumentType == type && d.DocumentNumber == normalized, cancellationToken);
-
-        if (exists)
+        if (await _documents.ExistsForNumberAsync(type, normalized, cancellationToken: cancellationToken))
         {
             throw new ConflictException("documentNumber", "Số giấy tờ đã được đăng ký cho người dùng khác.");
         }
@@ -624,7 +629,7 @@ public class OcrService : IOcrService
     {
         try
         {
-            _db.OcrExtractionResults.Add(new OcrExtractionResult
+            await _scans.InsertAsync(new OcrExtractionResult
             {
                 Id = Guid.NewGuid(),
                 UserId = userId,
@@ -636,9 +641,7 @@ public class OcrService : IOcrService
                 ErrorMessage = errorMessage.Length > 1000 ? errorMessage[..1000] : errorMessage,
                 CreatedAt = _time.GetUtcNow().UtcDateTime,
                 ExpiresAt = _time.GetUtcNow().UtcDateTime.Add(_cloudinaryOptions.TemporaryImageLifetime)
-            });
-
-            await _db.SaveChangesAsync(cancellationToken);
+            }, cancellationToken: cancellationToken);
         }
         catch (Exception ex)
         {

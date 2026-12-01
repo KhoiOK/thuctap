@@ -4,11 +4,12 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using UserManagement.Api.Data;
+using MongoDB.Driver;
+using UserManagement.Api.Data.Mongo;
+using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.FileStorage;
 using UserManagement.Api.Middleware;
 using UserManagement.Api.Ocr;
@@ -21,7 +22,7 @@ namespace UserManagement.Web.Tests.Infrastructure;
 
 /// <summary>
 /// End-to-end test harness that wires the Web MVC project to a Backend API instance
-/// with a per-test SQL Server database and per-test file storage directory. The API
+/// with a per-test MongoDB database and per-test file storage directory. The API
 /// is launched as a real Kestrel host on a random localhost port; the Web host is
 /// then pointed at that address via <c>Api:BaseUrl</c>.
 /// </summary>
@@ -55,7 +56,8 @@ public class IntegrationTestHarness : IAsyncLifetime, IDisposable
         var apiConfig = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["ConnectionStrings:Default"] = $"Server=localhost;Database={DatabaseName};Trusted_Connection=True;TrustServerCertificate=True",
+                ["ConnectionStrings:MongoDb"] = MongoTestData.ConnectionString,
+                ["MongoDb:DatabaseName"] = DatabaseName,
                 ["FileStorage:RootPath"] = FileStorageRoot,
                 ["FileStorage:MaxFileSizeBytes"] = "5242880",
                 ["FileStorage:MaxRequestBodyBytes"] = "11534336",
@@ -76,11 +78,11 @@ public class IntegrationTestHarness : IAsyncLifetime, IDisposable
         _apiHost = await BuildApiHostAsync(apiConfig);
         await _apiHost.StartAsync();
 
-        // Create the database and apply migrations.
+        // Create the indexes of the application (the uniqueness rules live there).
         using (var scope = _apiHost.Services.CreateScope())
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            await db.Database.MigrateAsync();
+            var initializer = scope.ServiceProvider.GetRequiredService<MongoIndexInitializer>();
+            await initializer.InitializeAsync();
         }
 
         // ---------- Boot the Web host pointed at the API ----------
@@ -127,16 +129,28 @@ public class IntegrationTestHarness : IAsyncLifetime, IDisposable
         builder.Services.AddSingleton<ImageValidator>();
         builder.Services.AddSingleton<OcrNormalizer>();
 
-        var connectionString = builder.Configuration.GetConnectionString("Default")
-            ?? throw new InvalidOperationException("ConnectionStrings:Default must be configured.");
-        builder.Services.AddDbContext<ApplicationDbContext>(options =>
+        var connectionString = builder.Configuration.GetConnectionString("MongoDb")
+            ?? throw new InvalidOperationException("ConnectionStrings:MongoDb must be configured.");
+
+        builder.Services.Configure<MongoDbOptions>(builder.Configuration.GetSection(MongoDbOptions.SectionName));
+
+        var mongoClientSettings = MongoClientSettings.FromConnectionString(connectionString);
+        mongoClientSettings.ServerSelectionTimeout = TimeSpan.FromSeconds(10);
+        mongoClientSettings.ConnectTimeout = TimeSpan.FromSeconds(10);
+
+        builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(mongoClientSettings));
+        builder.Services.AddSingleton<IMongoDbContext>(sp =>
         {
-            options.UseSqlServer(connectionString, sql =>
-            {
-                sql.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
-                sql.MigrationsAssembly(typeof(ApplicationDbContext).Assembly.GetName().Name);
-            });
+            var client = sp.GetRequiredService<IMongoClient>();
+            var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MongoDbOptions>>().Value;
+            return new MongoDbContext(client, options);
         });
+        builder.Services.AddSingleton<IMongoTransactionRunner, MongoTransactionRunner>();
+        builder.Services.AddSingleton<MongoIndexInitializer>();
+        builder.Services.AddScoped<IUserRepository, UserRepository>();
+        builder.Services.AddScoped<IIdentityDocumentRepository, IdentityDocumentRepository>();
+        builder.Services.AddScoped<IOcrExtractionResultRepository, OcrExtractionResultRepository>();
+
         builder.Services.AddScoped<IUserService, UserService>();
         builder.Services.AddScoped<IIdentityDocumentService, IdentityDocumentService>();
         builder.Services.AddScoped<IOcrService, OcrService>();
@@ -236,15 +250,7 @@ public class IntegrationTestHarness : IAsyncLifetime, IDisposable
 
     private async Task DropDatabaseAsync()
     {
-        try
-        {
-            using var setup = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
-                .UseSqlServer("Server=localhost;Database=master;Trusted_Connection=True;TrustServerCertificate=True")
-                .Options);
-            await setup.Database.ExecuteSqlRawAsync(
-                $"IF DB_ID('{DatabaseName}') IS NOT NULL BEGIN ALTER DATABASE [{DatabaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{DatabaseName}]; END");
-        }
-        catch { /* ignore */ }
+        await MongoTestData.DropDatabaseAsync(DatabaseName);
     }
 
     private static int FindFreePort()

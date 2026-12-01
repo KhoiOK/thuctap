@@ -1,10 +1,7 @@
 using System.Text.RegularExpressions;
 using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
-using UserManagement.Api.Data;
-using UserManagement.Api.Entities;
 using UserManagement.Web.Tests.Infrastructure;
 using Xunit;
 
@@ -63,19 +60,9 @@ public class BrowserNavigationTests : IAsyncLifetime
     private async Task SeedUserAsync(string fullName, string email, string phone, string? address = null)
     {
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        db.Users.Add(new User
-        {
-            FullName = fullName,
-            // The search column is computed by UserService on create; a directly seeded
-            // row must compute it too, otherwise name search cannot find the user.
-            FullNameSearch = User.BuildFullNameSearch(fullName),
-            Email = email.ToLowerInvariant(),
-            PhoneNumber = phone,
-            Address = address,
-            CreatedAt = DateTime.UtcNow
-        });
-        await db.SaveChangesAsync();
+        // The search column is computed by UserService on create; the seeding helper
+        // computes it too, otherwise the name search cannot find the user.
+        await MongoTestData.SeedUserAsync(scope.ServiceProvider, fullName, email, phone, address: address);
     }
 
     private Task GoAsync(IPage page, string url)

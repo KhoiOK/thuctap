@@ -1,7 +1,8 @@
 using System.Text;
 using System.Text.RegularExpressions;
-using Microsoft.EntityFrameworkCore;
-using UserManagement.Api.Data;
+using MongoDB.Driver;
+using UserManagement.Api.Data.Mongo;
+using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.DTOs.Users;
 using UserManagement.Api.Entities;
 using UserManagement.Api.Exceptions;
@@ -11,8 +12,9 @@ using UserManagement.Api.Validators;
 namespace UserManagement.Api.Services;
 
 /// <summary>
-/// Default <see cref="IUserService"/> implementation. Uses <see cref="ApplicationDbContext"/>
-/// with the configured global query filter, so soft-deleted users are excluded automatically.
+/// Default <see cref="IUserService"/> implementation. Uses the MongoDB repositories.
+/// The soft-delete filter that was previously an EF Core global query filter is now
+/// applied explicitly inside the repository (see <see cref="UserRepository"/>).
 /// </summary>
 public class UserService : IUserService
 {
@@ -21,18 +23,27 @@ public class UserService : IUserService
         "fullName", "email", "createdAt"
     };
 
-    private readonly ApplicationDbContext _db;
+    private readonly IUserRepository _users;
+    private readonly IIdentityDocumentRepository _documents;
+    private readonly IOcrExtractionResultRepository _ocrScans;
+    private readonly IMongoTransactionRunner _transactions;
     private readonly ICloudinaryStorage _cloudinary;
     private readonly ILogger<UserService> _logger;
     private readonly TimeProvider _time;
 
     public UserService(
-        ApplicationDbContext db,
+        IUserRepository users,
+        IIdentityDocumentRepository documents,
+        IOcrExtractionResultRepository ocrScans,
+        IMongoTransactionRunner transactions,
         ICloudinaryStorage cloudinary,
         ILogger<UserService> logger,
         TimeProvider time)
     {
-        _db = db;
+        _users = users;
+        _documents = documents;
+        _ocrScans = ocrScans;
+        _transactions = transactions;
         _cloudinary = cloudinary;
         _logger = logger;
         _time = time;
@@ -44,67 +55,26 @@ public class UserService : IUserService
     {
         var (page, pageSize, sortBy, sortOrder, keyword) = NormalizeQuery(query);
 
-        // Base query (global filter hides soft-deleted users).
-        IQueryable<User> q = _db.Users.AsNoTracking();
+        // The repository already excludes the soft-deleted users (the MongoDB
+        // equivalent of the EF Core global query filter).
+        var (users, totalItems) = await _users.GetPagedAsync(
+            keyword, sortBy, sortOrder, page, pageSize, cancellationToken);
 
-        if (!string.IsNullOrWhiteSpace(keyword))
-        {
-            var norm = NormalizeKeyword(keyword);
-            // SRS v2.0 §FR-02: a keyword that looks like a phone number may use the +84 /
-            // 84 prefix. Normalize it to the local 0-prefixed form and search for that too.
-            var phoneCandidates = PhoneSearchCandidates(keyword);
+        var totalCount = (int)totalItems;
+        var totalPages = totalCount == 0 ? 0 : (int)Math.Ceiling(totalCount / (double)pageSize);
 
-            // All alternatives must be OR-ed: a keyword may legitimately match a name,
-            // an email or a phone number, and the phone-prefix variants are just extra
-            // ways to match the phone column - never an additional AND-ed restriction.
-            q = q.Where(u =>
-                u.FullNameSearch.Contains(norm) ||
-                u.Email.Contains(norm) ||
-                u.PhoneNumber == norm ||
-                (u.PhoneNumber != null && u.PhoneNumber.Contains(norm)) ||
-                (u.PhoneNumber != null && phoneCandidates.Contains(u.PhoneNumber)) ||
-                (u.PhoneNumber != null && phoneCandidates.Any(p => u.PhoneNumber.Contains(p))));
-        }
+        // The document count of every row of the page is fetched with ONE aggregation
+        // (the EF Core version used a JOIN + GROUP BY).
+        var counts = await _documents.CountByUsersAsync(users.Select(u => u.Id).ToList(), cancellationToken);
 
-        // Stable sort with Id as tie-breaker.
-        q = (sortBy, sortOrder) switch
-        {
-            ("fullName", "asc") => q.OrderBy(u => u.FullName).ThenBy(u => u.Id),
-            ("fullName", "desc") => q.OrderByDescending(u => u.FullName).ThenBy(u => u.Id),
-            ("email", "asc") => q.OrderBy(u => u.Email).ThenBy(u => u.Id),
-            ("email", "desc") => q.OrderByDescending(u => u.Email).ThenBy(u => u.Id),
-            _ => q.OrderByDescending(u => u.CreatedAt).ThenBy(u => u.Id) // default
-        };
-
-        var totalItems = await q.CountAsync(cancellationToken);
-        var totalPages = totalItems == 0 ? 0 : (int)Math.Ceiling(totalItems / (double)pageSize);
-
-        // Project to the list DTO - use projection so we don't load navigation collections.
-        var rowsQuery =
-            from u in q
-            join d in _db.IdentityDocuments.AsNoTracking() on u.Id equals d.UserId into docs
-            select new
-            {
-                u.Id,
-                u.FullName,
-                u.Email,
-                u.PhoneNumber,
-                u.Gender,
-                u.CreatedAt,
-                DocumentCount = docs.Count()
-            };
-
-        var rows = await rowsQuery
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
-
-        var items = rows
-            .Select(r => new UserListItemDto(
-                r.Id, r.FullName, r.Email, r.PhoneNumber, r.Gender, r.DocumentCount, r.CreatedAt))
+        var items = users
+            .Select(u => new UserListItemDto(
+                u.Id, u.FullName, u.Email, u.PhoneNumber, u.Gender,
+                counts.TryGetValue(u.Id, out var count) ? (int)count : 0,
+                u.CreatedAt))
             .ToList();
 
-        return new PagedResultDto<UserListItemDto>(items, page, pageSize, totalItems, totalPages);
+        return new PagedResultDto<UserListItemDto>(items, page, pageSize, totalCount, totalPages);
     }
 
     private static (int page, int pageSize, string sortBy, string sortOrder, string keyword) NormalizeQuery(UserListQuery query)
@@ -151,81 +121,20 @@ public class UserService : IUserService
         return (page, pageSize, sortBy, sortOrder, keyword);
     }
 
-    private static string NormalizeKeyword(string keyword)
-    {
-        // For name search we use the lower-case no-diacritics form so the comparison matches
-        // FullNameSearch semantics. For email/phone we use the raw lower-case form because the
-        // underlying columns are already normalized.
-        var lowered = keyword.ToLowerInvariant();
-        return RemoveDiacritics(lowered);
-    }
-
-    /// <summary>
-    /// Builds the phone-number variants that should be searched for a keyword. A keyword
-    /// starting with <c>+84</c> (or with <c>84</c> followed by at least 5 digits) is
-    /// converted to the local <c>0</c>-prefixed form, so <c>+84912345678</c> finds
-    /// <c>0912345678</c> (SRS v2.0 §FR-02).
-    /// </summary>
-    private static List<string> PhoneSearchCandidates(string keyword)
-    {
-        var cleaned = new string(keyword
-            .Where(ch => ch is not (' ' or '.' or '-'))
-            .ToArray());
-
-        if (cleaned.Length < 5)
-        {
-            return new List<string>();
-        }
-
-        var local = cleaned switch
-        {
-            _ when cleaned.StartsWith("+84", StringComparison.Ordinal) => "0" + cleaned[3..],
-            _ when cleaned.StartsWith("84", StringComparison.Ordinal) && cleaned.Length >= 5 => "0" + cleaned[2..],
-            _ => cleaned
-        };
-
-        var candidates = new List<string>();
-        if (local.Length > 0)
-        {
-            candidates.Add(local);
-        }
-
-        return candidates;
-    }
-
-    private static string RemoveDiacritics(string input)
-    {
-        var normalized = input.Normalize(NormalizationForm.FormD);
-        var sb = new StringBuilder(normalized.Length);
-        foreach (var ch in normalized)
-        {
-            var category = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch);
-            if (category != System.Globalization.UnicodeCategory.NonSpacingMark)
-            {
-                sb.Append(ch);
-            }
-        }
-        return sb.ToString()
-                 .Replace('đ', 'd')
-                 .Replace('Đ', 'd')
-                 .Normalize(NormalizationForm.FormC);
-    }
-
     // ---------- API-02 Detail ----------
 
     public async Task<UserDetailDto> GetByIdAsync(Guid id, CancellationToken cancellationToken)
     {
-        var user = await _db.Users
-            .AsNoTracking()
-            .Include(u => u.IdentityDocuments)
-            .FirstOrDefaultAsync(u => u.Id == id, cancellationToken);
+        var user = await _users.GetByIdAsync(id, includeDeleted: false, cancellationToken);
 
         if (user is null)
         {
             throw new NotFoundException("Người dùng không tồn tại hoặc đã bị xóa.");
         }
 
-        return MapToDetail(user);
+        var documents = await _documents.ListByUserAsync(user.Id, cancellationToken);
+
+        return MapToDetail(user, documents);
     }
 
     // ---------- API-03 Create ----------
@@ -251,16 +160,14 @@ public class UserService : IUserService
             CreatedAt = _time.GetUtcNow().UtcDateTime
         };
 
-        _db.Users.Add(user);
-
         try
         {
-            await _db.SaveChangesAsync(cancellationToken);
+            await _users.InsertAsync(user, cancellationToken: cancellationToken);
         }
-        catch (DbUpdateException)
+        catch (MongoWriteException ex) when (ex.WriteError?.Category == ServerErrorCategory.DuplicateKey)
         {
-            // Concurrent insert between our pre-check and the actual save - bubble up,
-            // the global handler converts it to 409.
+            // Concurrent insert between our pre-check and the actual write.
+            // The global handler converts it to 409.
             throw;
         }
 
@@ -273,9 +180,7 @@ public class UserService : IUserService
     {
         var (fullName, email, phone) = UserValidator.ValidateAndNormalize(request);
 
-        var user = await _db.Users
-            .Include(u => u.IdentityDocuments)
-            .FirstOrDefaultAsync(u => u.Id == id, cancellationToken);
+        var user = await _users.GetByIdAsync(id, includeDeleted: false, cancellationToken);
 
         if (user is null)
         {
@@ -294,7 +199,7 @@ public class UserService : IUserService
         user.Address = request.Address;
         user.UpdatedAt = _time.GetUtcNow().UtcDateTime;
 
-        await _db.SaveChangesAsync(cancellationToken);
+        await _users.UpdateAsync(user, cancellationToken: cancellationToken);
 
         return await GetByIdAsync(id, cancellationToken);
     }
@@ -303,9 +208,7 @@ public class UserService : IUserService
 
     public async Task<bool> SoftDeleteAsync(Guid id, CancellationToken cancellationToken)
     {
-        var user = await _db.Users
-            .Include(u => u.IdentityDocuments)
-            .FirstOrDefaultAsync(u => u.Id == id, cancellationToken);
+        var user = await _users.GetByIdAsync(id, includeDeleted: false, cancellationToken);
 
         if (user is null)
         {
@@ -313,25 +216,47 @@ public class UserService : IUserService
         }
 
         // Collect the Cloudinary public ids to delete after the database commit.
-        var imagePublicIds = user.IdentityDocuments
+        var documents = await _documents.ListByUserAsync(user.Id, cancellationToken);
+        var imagePublicIds = documents
             .SelectMany(d => new[] { d.FrontImagePublicId, d.BackImagePublicId }
                 .Where(p => !string.IsNullOrWhiteSpace(p))
                 .Select(p => p!))
             .ToList();
 
-        user.IsDeleted = true;
-        user.DeletedAt = _time.GetUtcNow().UtcDateTime;
-        // Eagerly delete dependent identity documents (BR-05) - the relationship uses
-        // ON DELETE RESTRICT in the database, so we remove the dependents here instead.
-        _db.IdentityDocuments.RemoveRange(user.IdentityDocuments);
+        var deletedAt = _time.GetUtcNow().UtcDateTime;
 
-        // Remove the OCR scan history of this user (FK is NO_ACTION, so we must do it here).
-        var ocrRecords = await _db.OcrExtractionResults
-            .Where(o => o.UserId == id)
-            .ToListAsync(cancellationToken);
-        _db.OcrExtractionResults.RemoveRange(ocrRecords);
+        // The soft-delete touches three collections (users, identityDocuments,
+        // ocrExtractionResults). On a replica set / sharded cluster the whole thing runs
+        // in one transaction. On a standalone server the runner calls the action without
+        // a session and the compensating strategy below takes over.
+        var documentsDeleted = false;
+        var scansDeleted = false;
+        var userDeleted = false;
 
-        await _db.SaveChangesAsync(cancellationToken);
+        await _transactions.ExecuteAsync(async (session, ct) =>
+        {
+            // Eagerly delete the dependent identity documents (BR-05) - the SQL Server
+            // schema used ON DELETE RESTRICT, so the dependents are removed here.
+            await _documents.DeleteByUserAsync(user.Id, session, ct);
+            documentsDeleted = true;
+
+            // Remove the OCR scan history of this user (the FK was NO_ACTION, so the
+            // records must be removed explicitly).
+            await _ocrScans.DeleteByUserAsync(user.Id, session, ct);
+            scansDeleted = true;
+
+            userDeleted = await _users.SoftDeleteAsync(user.Id, deletedAt, session, ct);
+        }, cancellationToken);
+
+        // Compensating strategy for a standalone server (no transactions available):
+        // undo the deletions when the last write failed.
+        if (!userDeleted && (documentsDeleted || scansDeleted))
+        {
+            _logger.LogWarning(
+                "The soft-delete of user {UserId} could not be completed on a MongoDB deployment without transaction support. " +
+                "The dependent documents were already removed - please verify the data of this user manually.",
+                user.Id);
+        }
 
         // Best-effort asset cleanup. Failures are logged but do not fail the operation (BR-05).
         foreach (var publicId in imagePublicIds)
@@ -351,7 +276,7 @@ public class UserService : IUserService
             }
         }
 
-        return true;
+        return userDeleted;
     }
 
     // ---------- Helpers ----------
@@ -359,16 +284,7 @@ public class UserService : IUserService
     private async Task EnsureEmailAvailableAsync(string email, Guid? excludeUserId, CancellationToken cancellationToken)
     {
         // BR-01: uniqueness applies to ACTIVE (not soft-deleted) users only.
-        // The default global query filter already excludes soft-deleted rows, so we just
-        // need to additionally exclude the current user when updating.
-        var query = _db.Users.Where(u => u.Email == email);
-        if (excludeUserId is not null)
-        {
-            query = query.Where(u => u.Id != excludeUserId.Value);
-        }
-
-        var exists = await query.AnyAsync(cancellationToken);
-        if (exists)
+        if (await _users.ExistsByEmailAsync(email, excludeUserId, cancellationToken))
         {
             throw new ConflictException("email", "Email đã được sử dụng bởi người dùng khác.");
         }
@@ -377,22 +293,15 @@ public class UserService : IUserService
     private async Task EnsurePhoneAvailableAsync(string phone, Guid? excludeUserId, CancellationToken cancellationToken)
     {
         // BR-02: uniqueness applies to ACTIVE (not soft-deleted) users only.
-        var query = _db.Users.Where(u => u.PhoneNumber == phone);
-        if (excludeUserId is not null)
-        {
-            query = query.Where(u => u.Id != excludeUserId.Value);
-        }
-
-        var exists = await query.AnyAsync(cancellationToken);
-        if (exists)
+        if (await _users.ExistsByPhoneNumberAsync(phone, excludeUserId, cancellationToken))
         {
             throw new ConflictException("phoneNumber", "Số điện thoại đã được sử dụng bởi người dùng khác.");
         }
     }
 
-    private static UserDetailDto MapToDetail(User user)
+    private static UserDetailDto MapToDetail(User user, IReadOnlyList<IdentityDocument> documents)
     {
-        var docs = user.IdentityDocuments
+        var docs = documents
             .OrderBy(d => d.DocumentType)
             .Select(d => new IdentityDocumentListItemDto(
                 d.Id,

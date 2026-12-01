@@ -1,8 +1,9 @@
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
-using Microsoft.EntityFrameworkCore;
-using UserManagement.Api.Data;
+using MongoDB.Driver;
+using UserManagement.Api.Data.Mongo;
+using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.FileStorage;
 using UserManagement.Api.Middleware;
 using UserManagement.Api.Ocr;
@@ -110,17 +111,46 @@ builder.Services.AddHttpClient<IPaddleOcrClient, PaddleOcrClient>((sp, client) =
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds <= 0 ? 30 : options.TimeoutSeconds);
 });
 
-// EF Core / SQL Server
-var connectionString = builder.Configuration.GetConnectionString("Default")
-    ?? throw new InvalidOperationException("ConnectionStrings:Default must be configured.");
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
+// ---------------------------------------------------------------------------
+// MongoDB
+//
+// The connection string is NEVER committed. It is read from
+//   - the environment variable "MONGODB_URI" (highest priority), or
+//   - "ConnectionStrings:MongoDb" in the configuration (which can itself be fed by
+//     user-secrets, an env var, or a deployment secret store).
+// ---------------------------------------------------------------------------
+builder.Services.Configure<MongoDbOptions>(builder.Configuration.GetSection(MongoDbOptions.SectionName));
+
+var mongoConnectionString =
+    Environment.GetEnvironmentVariable("MONGODB_URI")
+    ?? builder.Configuration.GetConnectionString("MongoDb")
+    ?? throw new InvalidOperationException(
+        "The MongoDB connection string must be configured. Set the environment variable " +
+        "'MONGODB_URI' or the configuration key 'ConnectionStrings:MongoDb'.");
+
+var mongoOptions = builder.Configuration.GetSection(MongoDbOptions.SectionName).Get<MongoDbOptions>()
+                   ?? new MongoDbOptions();
+
+var mongoClientSettings = MongoClientSettings.FromConnectionString(mongoConnectionString);
+mongoClientSettings.ServerSelectionTimeout = TimeSpan.FromSeconds(mongoOptions.ServerSelectionTimeoutSeconds);
+mongoClientSettings.ConnectTimeout = TimeSpan.FromSeconds(mongoOptions.ConnectTimeoutSeconds);
+mongoClientSettings.RetryWrites = true;
+mongoClientSettings.RetryReads = true;
+
+builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(mongoClientSettings));
+builder.Services.AddSingleton<IMongoDbContext>(sp =>
 {
-    options.UseSqlServer(connectionString, sql =>
-    {
-        sql.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
-        sql.MigrationsAssembly(typeof(ApplicationDbContext).Assembly.GetName().Name);
-    });
+    var client = sp.GetRequiredService<IMongoClient>();
+    var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MongoDbOptions>>().Value;
+    return new MongoDbContext(client, options);
 });
+builder.Services.AddSingleton<IMongoTransactionRunner, MongoTransactionRunner>();
+builder.Services.AddSingleton<MongoIndexInitializer>();
+
+// Repositories - the ONLY place where MongoDB queries live.
+builder.Services.AddScoped<IUserRepository, UserRepository>();
+builder.Services.AddScoped<IIdentityDocumentRepository, IdentityDocumentRepository>();
+builder.Services.AddScoped<IOcrExtractionResultRepository, OcrExtractionResultRepository>();
 
 // Domain services
 builder.Services.AddSingleton(TimeProvider.System);
@@ -158,6 +188,26 @@ builder.Services.AddScoped<ModelStateValidationFilter>();
 
 var app = builder.Build();
 
+// ---------------------------------------------------------------------------
+// Create the indexes on startup. The operation is idempotent (createIndex is a
+// no-op when the index already exists), so it is safe to run on every boot.
+// A failure is logged but does NOT stop the application: the API must still start
+// so the operators can connect to the server and fix the problem.
+// ---------------------------------------------------------------------------
+try
+{
+    var indexOptions = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MongoDbOptions>>().Value;
+    if (indexOptions.EnsureIndexesOnStartup)
+    {
+        var indexInitializer = app.Services.GetRequiredService<MongoIndexInitializer>();
+        await indexInitializer.InitializeAsync();
+    }
+}
+catch (Exception ex)
+{
+    app.Logger.LogError(ex, "Could not create the MongoDB indexes. The application continues, but the uniqueness rules may not be enforced.");
+}
+
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
@@ -176,9 +226,24 @@ app.UseAuthorization();
 
 app.MapControllers();
 
-// Health endpoint for liveness checks
-app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
-   .AllowAnonymous();
+// Health endpoint for liveness checks. It also reports the MongoDB connectivity so
+// a failing database is visible in the deployment monitoring.
+app.MapGet("/health", async (IMongoDbContext mongo, CancellationToken ct) =>
+{
+    try
+    {
+        await mongo.Database.RunCommandAsync<MongoDB.Bson.BsonDocument>(
+            new MongoDB.Bson.BsonDocument("ping", 1), cancellationToken: ct);
+        return Results.Ok(new { status = "ok", database = "ok" });
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(
+            new { status = "degraded", database = "unreachable", error = ex.GetType().Name },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+})
+.AllowAnonymous();
 
 app.Run();
 

@@ -1,7 +1,6 @@
 using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using UserManagement.Api.Data;
+using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.DTOs.Users;
 using UserManagement.Api.Entities;
 using UserManagement.Api.Exceptions;
@@ -13,47 +12,31 @@ using Xunit;
 namespace UserManagement.Api.Tests.Services;
 
 /// <summary>
-/// Integration tests for <see cref="UserService"/>. They use a real SQL Server database
-/// created per test class so that global query filters and unique indexes are exercised
-/// exactly as in production.
+/// Integration tests for <see cref="UserService"/>. They use a real MongoDB database
+/// created per test class so that the soft-delete filter and the unique partial indexes
+/// are exercised exactly as in production.
 /// </summary>
-public class UserServiceTests : IAsyncLifetime
+public class UserServiceTests : MongoTestBase
 {
-    private readonly string _databaseName = $"UserManagementDb_Test_{Guid.NewGuid():N}";
-    private ApplicationDbContext _db = null!;
     private UserService _sut = null!;
     private TestCloudinaryStorage _cloudinary = null!;
 
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
-        var master = "Server=localhost;Database=master;Trusted_Connection=True;TrustServerCertificate=True";
-        await using (var setup = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlServer(master).Options))
-        {
-            await setup.Database.ExecuteSqlRawAsync($"CREATE DATABASE [{_databaseName}];");
-        }
-
-        var connection = $"Server=localhost;Database={_databaseName};Trusted_Connection=True;TrustServerCertificate=True";
-        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlServer(connection)
-            .Options;
-        _db = new ApplicationDbContext(options);
-        await _db.Database.MigrateAsync();
+        await base.InitializeAsync();
 
         _cloudinary = new TestCloudinaryStorage();
 
-        _sut = new UserService(_db, _cloudinary, NullLogger<UserService>.Instance, TimeProvider.System);
-    }
+        var transactions = new MongoTransactionRunner(Client, NullLogger<MongoTransactionRunner>.Instance);
 
-    public async Task DisposeAsync()
-    {
-        await _db.DisposeAsync();
-        var master = "Server=localhost;Database=master;Trusted_Connection=True;TrustServerCertificate=True";
-        await using var setup = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlServer(master).Options);
-        await setup.Database.ExecuteSqlRawAsync(
-            $"IF DB_ID('{_databaseName}') IS NOT NULL BEGIN ALTER DATABASE [{_databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_databaseName}]; END");
-
+        _sut = new UserService(
+            Users,
+            Documents,
+            Scans,
+            transactions,
+            _cloudinary,
+            NullLogger<UserService>.Instance,
+            TimeProvider.System);
     }
 
     private static UserUpsertRequest SampleRequest(string email = "a.nguyen@example.com",
@@ -82,8 +65,9 @@ public class UserServiceTests : IAsyncLifetime
         result.FullName.Should().Be("Nguyễn Văn A");
         result.IdentityDocuments.Should().BeEmpty();
 
-        var fromDb = await _db.Users.IgnoreQueryFilters().FirstAsync();
-        fromDb.FullNameSearch.Should().Be("nguyen van a"); // no diacritics
+        var fromDb = await Users.GetByIdAsync(result.Id);
+        fromDb.Should().NotBeNull();
+        fromDb!.FullNameSearch.Should().Be("nguyen van a"); // no diacritics
     }
 
     [Fact]

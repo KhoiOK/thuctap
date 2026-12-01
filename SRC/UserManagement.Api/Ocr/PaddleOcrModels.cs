@@ -26,6 +26,14 @@ public sealed class PaddleOcrResponse
     [JsonPropertyName("processingTimeMs")]
     public int ProcessingTimeMs { get; set; }
 
+    /// <summary>
+    /// The duration of each stage of the OCR pipeline, in milliseconds. The engine
+    /// reports it for monitoring only; it contains no personal data. The property is
+    /// optional so an older engine that does not report it still works.
+    /// </summary>
+    [JsonPropertyName("stageTimingsMs")]
+    public Dictionary<string, int>? StageTimingsMs { get; set; }
+
     [JsonPropertyName("warnings")]
     public List<string>? Warnings { get; set; }
 

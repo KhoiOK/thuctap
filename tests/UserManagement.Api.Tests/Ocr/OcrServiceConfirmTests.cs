@@ -1,9 +1,7 @@
-using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
+﻿using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using UserManagement.Api.Data;
+using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Entities;
 using UserManagement.Api.Exceptions;
@@ -26,24 +24,11 @@ namespace UserManagement.Api.Tests.Ocr;
 /// temporary folder.
 /// </summary>
 [Collection(nameof(ApiIntegrationCollection))]
-public class OcrServiceConfirmTests : IAsyncLifetime
+public class OcrServiceConfirmTests : MongoTestBase
 {
-    private TestApiFactory _factory = null!;
-    private IServiceScope _scope = null!;
-    private ApplicationDbContext _db = null!;
-
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
-        _factory = new TestApiFactory();
-        await _factory.InitializeAsync();
-        _scope = _factory.Services.CreateScope();
-        _db = _scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    }
-
-    public async Task DisposeAsync()
-    {
-        _scope?.Dispose();
-        if (_factory is not null) await _factory.DisposeAsync();
+        await base.InitializeAsync();
     }
 
     /// <summary>
@@ -124,8 +109,13 @@ public class OcrServiceConfirmTests : IAsyncLifetime
 
     private OcrService CreateService(StubCloudinary cloudinary, TimeProvider? time = null)
     {
+        var transactions = new MongoTransactionRunner(Client, NullLogger<MongoTransactionRunner>.Instance);
+
         return new OcrService(
-            _db,
+            Users,
+            Documents,
+            Scans,
+            transactions,
             new StubOcrClient(),
             cloudinary,
             new OcrNormalizer(Options.Create(new OcrOptions { Enabled = true }), TimeProvider.System),
@@ -145,17 +135,12 @@ public class OcrServiceConfirmTests : IAsyncLifetime
 
     private async Task<User> SeedUserAsync()
     {
-        var user = new User
-        {
-            Id = Guid.NewGuid(),
-            FullName = "Nguyễn Văn A",
-            FullNameSearch = "nguyen van a",
-            Email = $"user-{Guid.NewGuid():N}@example.com",
-            PhoneNumber = $"09{string.Format("{0:D8}", Random.Shared.Next(0, 100_000_000))}",
-            CreatedAt = DateTime.UtcNow
-        };
-        _db.Users.Add(user);
-        await _db.SaveChangesAsync();
+        var user = NewUser(
+            $"user-{Guid.NewGuid():N}@example.com",
+            $"09{string.Format("{0:D8}", Random.Shared.Next(0, 100_000_000))}",
+            "Nguyễn Văn A");
+
+        await Users.InsertAsync(user);
         return user;
     }
 
@@ -180,8 +165,7 @@ public class OcrServiceConfirmTests : IAsyncLifetime
             CreatedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.AddHours(24)
         };
-        _db.OcrExtractionResults.Add(scan);
-        await _db.SaveChangesAsync();
+        await Scans.InsertAsync(scan);
         return scan;
     }
 
@@ -211,7 +195,7 @@ public class OcrServiceConfirmTests : IAsyncLifetime
         ex.Errors.Should().ContainKey("frontImage");
 
         // Nothing must have been created.
-        (await _db.IdentityDocuments.CountAsync()).Should().Be(0);
+        (await Documents.CountByUserAsync(user.Id)).Should().Be(0);
         cloudinary.StoredPublicIds.Should().Contain(foreignPublicId, "the foreign asset must not be moved");
     }
 
@@ -242,7 +226,7 @@ public class OcrServiceConfirmTests : IAsyncLifetime
             () => service.ConfirmAsync(user.Id, request, CancellationToken.None));
 
         ex.Errors.Should().ContainKey("backImage");
-        (await _db.IdentityDocuments.CountAsync()).Should().Be(0);
+        (await Documents.CountByUserAsync(user.Id)).Should().Be(0);
     }
 
     [Fact]
@@ -293,7 +277,7 @@ public class OcrServiceConfirmTests : IAsyncLifetime
             () => service.ConfirmAsync(user.Id, request, CancellationToken.None));
 
         ex.Errors.Should().ContainKey("backImage");
-        (await _db.IdentityDocuments.CountAsync()).Should().Be(0);
+        (await Documents.CountByUserAsync(user.Id)).Should().Be(0);
     }
 
     [Fact]
@@ -321,7 +305,7 @@ public class OcrServiceConfirmTests : IAsyncLifetime
             () => service.ConfirmAsync(user.Id, request, CancellationToken.None));
 
         ex.Errors.Should().ContainKey("backImage");
-        (await _db.IdentityDocuments.CountAsync()).Should().Be(0);
+        (await Documents.CountByUserAsync(user.Id)).Should().Be(0);
     }
 
     [Fact]
@@ -349,7 +333,7 @@ public class OcrServiceConfirmTests : IAsyncLifetime
             () => service.ConfirmAsync(user.Id, request, CancellationToken.None));
 
         ex.Errors.Should().ContainKey("frontImage");
-        (await _db.IdentityDocuments.CountAsync()).Should().Be(0);
+        (await Documents.CountByUserAsync(user.Id)).Should().Be(0);
     }
 
     [Fact]
@@ -383,8 +367,9 @@ public class OcrServiceConfirmTests : IAsyncLifetime
         cloudinary.StoredPublicIds.Should().Contain(id => id.StartsWith($"identity-documents/{user.Id:D}/", StringComparison.Ordinal));
 
         // ... and the scan must be marked as confirmed.
-        var reloaded = await _db.OcrExtractionResults.AsNoTracking().FirstAsync(r => r.ScanId == scan.ScanId);
-        reloaded.Status.Should().Be(OcrScanStatus.Confirmed);
+        var reloaded = await Scans.GetByScanIdAsync(scan.ScanId, user.Id);
+        reloaded.Should().NotBeNull();
+        reloaded!.Status.Should().Be(OcrScanStatus.Confirmed);
         reloaded.DocumentId.Should().Be(dto.Id);
         reloaded.ExpiresAt.Should().BeNull();
     }
@@ -437,7 +422,7 @@ public class OcrServiceConfirmTests : IAsyncLifetime
         await Assert.ThrowsAsync<NotFoundException>(
             () => service.ConfirmAsync(userB.Id, request, CancellationToken.None));
 
-        (await _db.IdentityDocuments.CountAsync()).Should().Be(0);
+        (await Documents.CountByUserAsync(userB.Id)).Should().Be(0);
     }
 
     [Fact]
@@ -500,6 +485,6 @@ public class OcrServiceConfirmTests : IAsyncLifetime
         await Assert.ThrowsAsync<ConflictException>(
             () => service.ConfirmAsync(userB.Id, requestB, CancellationToken.None));
 
-        (await _db.IdentityDocuments.CountAsync()).Should().Be(1);
+        (await Documents.CountByUserAsync(userA.Id)).Should().Be(1);
     }
 }

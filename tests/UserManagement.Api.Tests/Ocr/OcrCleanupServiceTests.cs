@@ -1,15 +1,14 @@
 using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using UserManagement.Api.Data;
+using UserManagement.Api.Data.Mongo;
+using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.Entities;
 using UserManagement.Api.FileStorage;
 using UserManagement.Api.Ocr;
 using UserManagement.Api.Tests.Infrastructure;
 using Xunit;
-using ApiIntegrationCollection = UserManagement.Api.Tests.Controllers.ApiIntegrationCollection;
 
 namespace UserManagement.Api.Tests.Ocr;
 
@@ -21,25 +20,8 @@ namespace UserManagement.Api.Tests.Ocr;
 /// date so the next run retries the deletion. Marking it as expired while the image is
 /// still on the CDN would leak the PII image forever.
 /// </summary>
-[Collection(nameof(ApiIntegrationCollection))]
-public class OcrCleanupServiceTests : IAsyncLifetime
+public class OcrCleanupServiceTests : MongoTestBase
 {
-    private TestApiFactory _factory = null!;
-    private string _connectionString = null!;
-
-    public async Task InitializeAsync()
-    {
-        _factory = new TestApiFactory();
-        await _factory.InitializeAsync();
-        _connectionString =
-            $"Server=localhost;Database={_factory.DatabaseName};Trusted_Connection=True;TrustServerCertificate=True";
-    }
-
-    public async Task DisposeAsync()
-    {
-        if (_factory is not null) await _factory.DisposeAsync();
-    }
-
     /// <summary>
     /// A Cloudinary double whose deletions can be made to fail for specific public ids.
     /// </summary>
@@ -88,7 +70,7 @@ public class OcrCleanupServiceTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// Builds a service provider that points at the same database as the factory but
+    /// Builds a service provider that points at the same database as the test class but
     /// uses the stub Cloudinary storage, so the cleanup job can be driven directly.
     /// </summary>
     private ServiceProvider BuildProvider(StubCloudinary cloudinary)
@@ -97,8 +79,9 @@ public class OcrCleanupServiceTests : IAsyncLifetime
         services.AddLogging();
         services.AddSingleton<ICloudinaryStorage>(cloudinary);
         services.AddSingleton(TimeProvider.System);
-        services.AddDbContext<ApplicationDbContext>(options =>
-            options.UseSqlServer(_connectionString));
+        services.AddSingleton(Context);
+        services.AddSingleton<IOcrExtractionResultRepository>(
+            new OcrExtractionResultRepository(Context));
         return services.BuildServiceProvider();
     }
 
@@ -108,24 +91,18 @@ public class OcrCleanupServiceTests : IAsyncLifetime
             Options.Create(new CloudinaryOptions { TemporaryImageLifetime = TimeSpan.FromHours(24) }),
             NullLogger<OcrCleanupService>.Instance);
 
-    private async Task<User> SeedUserAsync(ApplicationDbContext db)
+    private async Task<User> SeedUserAsync()
     {
-        var user = new User
-        {
-            Id = Guid.NewGuid(),
-            FullName = "Nguyễn Văn A",
-            FullNameSearch = "nguyen van a",
-            Email = $"user-{Guid.NewGuid():N}@example.com",
-            PhoneNumber = $"09{string.Format("{0:D8}", Random.Shared.Next(0, 100_000_000))}",
-            CreatedAt = DateTime.UtcNow
-        };
-        db.Users.Add(user);
-        await db.SaveChangesAsync();
+        var user = NewUser(
+            $"user-{Guid.NewGuid():N}@example.com",
+            $"09{string.Format("{0:D8}", Random.Shared.Next(0, 100_000_000))}",
+            "Nguyễn Văn A");
+
+        await Users.InsertAsync(user);
         return user;
     }
 
-    private static async Task<OcrExtractionResult> SeedExpiredScanAsync(
-        ApplicationDbContext db,
+    private async Task<OcrExtractionResult> SeedExpiredScanAsync(
         Guid userId,
         string? frontPublicId,
         string? backPublicId,
@@ -143,8 +120,7 @@ public class OcrCleanupServiceTests : IAsyncLifetime
             CreatedAt = DateTime.UtcNow.AddHours(-30),
             ExpiresAt = DateTime.UtcNow.AddHours(-6) // already expired
         };
-        db.OcrExtractionResults.Add(scan);
-        await db.SaveChangesAsync();
+        await Scans.InsertAsync(scan);
         return scan;
     }
 
@@ -158,17 +134,16 @@ public class OcrCleanupServiceTests : IAsyncLifetime
         cloudinary.Seed(back);
 
         await using var provider = BuildProvider(cloudinary);
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-
-        var user = await SeedUserAsync(db);
-        var scan = await SeedExpiredScanAsync(db, user.Id, front, back);
-
         var service = CreateService(provider);
+
+        var user = await SeedUserAsync();
+        var scan = await SeedExpiredScanAsync(user.Id, front, back);
+
         await service.CleanupExpiredScansAsync(CancellationToken.None);
 
-        var reloaded = await db.OcrExtractionResults.AsNoTracking().FirstAsync(r => r.Id == scan.Id);
-        reloaded.Status.Should().Be(OcrScanStatus.Expired);
+        var reloaded = await Scans.GetByScanIdAsync(scan.ScanId, user.Id);
+        reloaded.Should().NotBeNull();
+        reloaded!.Status.Should().Be(OcrScanStatus.Expired);
         reloaded.ExpiresAt.Should().BeNull("a successfully cleaned scan must not be retried");
 
         // The assets must actually be gone.
@@ -189,22 +164,24 @@ public class OcrCleanupServiceTests : IAsyncLifetime
         cloudinary.FailDeleteFor.Add(front);
 
         await using var provider = BuildProvider(cloudinary);
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-
-        var user = await SeedUserAsync(db);
-        var scan = await SeedExpiredScanAsync(db, user.Id, front, back);
-
         var service = CreateService(provider);
+
+        var user = await SeedUserAsync();
+        var scan = await SeedExpiredScanAsync(user.Id, front, back);
+
         await service.CleanupExpiredScansAsync(CancellationToken.None);
 
-        var reloaded = await db.OcrExtractionResults.AsNoTracking().FirstAsync(r => r.Id == scan.Id);
+        var reloaded = await Scans.GetByScanIdAsync(scan.ScanId, user.Id);
+        reloaded.Should().NotBeNull();
 
         // The record must NOT be marked as expired and must KEEP its expiry date so the
         // next run of the job retries the deletion.
-        reloaded.Status.Should().Be(OcrScanStatus.Completed);
+        reloaded!.Status.Should().Be(OcrScanStatus.Completed);
         reloaded.ExpiresAt.Should().NotBeNull("a failed delete must be retried on the next run");
-        reloaded.ExpiresAt.Should().Be(scan.ExpiresAt);
+
+        // BSON dates have millisecond precision, so the comparison is done on the
+        // truncated value.
+        reloaded.ExpiresAt.Should().Be(scan.ExpiresAt!.Value.AddTicks(-(scan.ExpiresAt.Value.Ticks % TimeSpan.TicksPerMillisecond)));
     }
 
     [Fact]
@@ -215,28 +192,27 @@ public class OcrCleanupServiceTests : IAsyncLifetime
         cloudinary.Seed(front);
 
         await using var provider = BuildProvider(cloudinary);
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-
-        var user = await SeedUserAsync(db);
-        var scan = await SeedExpiredScanAsync(db, user.Id, front, null);
-
         var service = CreateService(provider);
+
+        var user = await SeedUserAsync();
+        var scan = await SeedExpiredScanAsync(user.Id, front, null);
 
         // --- Run 1: the delete fails ---
         cloudinary.FailDeleteFor.Add(front);
         await service.CleanupExpiredScansAsync(CancellationToken.None);
 
-        var afterFirstRun = await db.OcrExtractionResults.AsNoTracking().FirstAsync(r => r.Id == scan.Id);
-        afterFirstRun.Status.Should().Be(OcrScanStatus.Completed);
+        var afterFirstRun = await Scans.GetByScanIdAsync(scan.ScanId, user.Id);
+        afterFirstRun.Should().NotBeNull();
+        afterFirstRun!.Status.Should().Be(OcrScanStatus.Completed);
         afterFirstRun.ExpiresAt.Should().NotBeNull();
 
         // --- Run 2: Cloudinary is healthy again ---
         cloudinary.FailDeleteFor.Clear();
         await service.CleanupExpiredScansAsync(CancellationToken.None);
 
-        var afterSecondRun = await db.OcrExtractionResults.AsNoTracking().FirstAsync(r => r.Id == scan.Id);
-        afterSecondRun.Status.Should().Be(OcrScanStatus.Expired);
+        var afterSecondRun = await Scans.GetByScanIdAsync(scan.ScanId, user.Id);
+        afterSecondRun.Should().NotBeNull();
+        afterSecondRun!.Status.Should().Be(OcrScanStatus.Expired);
         afterSecondRun.ExpiresAt.Should().BeNull();
         cloudinary.StoredPublicIds.Should().NotContain(front);
     }
@@ -249,19 +225,18 @@ public class OcrCleanupServiceTests : IAsyncLifetime
         cloudinary.Seed(front);
 
         await using var provider = BuildProvider(cloudinary);
-        using var scope = provider.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-
-        var user = await SeedUserAsync(db);
-        var scan = await SeedExpiredScanAsync(db, user.Id, front, null);
-        scan.ExpiresAt = DateTime.UtcNow.AddHours(6);
-        await db.SaveChangesAsync();
-
         var service = CreateService(provider);
+
+        var user = await SeedUserAsync();
+        var scan = await SeedExpiredScanAsync(user.Id, front, null);
+        scan.ExpiresAt = DateTime.UtcNow.AddHours(6);
+        await Scans.UpdateAsync(scan);
+
         await service.CleanupExpiredScansAsync(CancellationToken.None);
 
-        var reloaded = await db.OcrExtractionResults.AsNoTracking().FirstAsync(r => r.Id == scan.Id);
-        reloaded.Status.Should().Be(OcrScanStatus.Completed);
+        var reloaded = await Scans.GetByScanIdAsync(scan.ScanId, user.Id);
+        reloaded.Should().NotBeNull();
+        reloaded!.Status.Should().Be(OcrScanStatus.Completed);
         reloaded.ExpiresAt.Should().NotBeNull();
         cloudinary.StoredPublicIds.Should().Contain(front, "a scan that has not expired must keep its image");
     }

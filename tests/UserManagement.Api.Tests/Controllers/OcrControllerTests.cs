@@ -86,7 +86,7 @@ public class OcrControllerTests : IAsyncLifetime
         string backPublicId;
         using (var scope = _factory.Services.CreateScope())
         {
-            var db = scope.ServiceProvider.GetRequiredService<UserManagement.Api.Data.ApplicationDbContext>();
+            var scans = scope.ServiceProvider.GetRequiredService<UserManagement.Api.Data.Mongo.Repositories.IOcrExtractionResultRepository>();
             var cloudinary = scope.ServiceProvider.GetRequiredService<ICloudinaryStorage>();
 
             scanId = Guid.NewGuid();
@@ -98,7 +98,7 @@ public class OcrControllerTests : IAsyncLifetime
             frontPublicId = frontUpload.PublicId;
             backPublicId = backUpload.PublicId;
 
-            db.OcrExtractionResults.Add(new OcrExtractionResult
+            await scans.InsertAsync(new OcrExtractionResult
             {
                 Id = Guid.NewGuid(),
                 UserId = user.Id,
@@ -110,7 +110,6 @@ public class OcrControllerTests : IAsyncLifetime
                 CreatedAt = DateTime.UtcNow,
                 ExpiresAt = DateTime.UtcNow.AddHours(24)
             });
-            await db.SaveChangesAsync();
         }
 
         var body = new { scanId, documentType = "CCCD", documentNumber = "001098123456" };

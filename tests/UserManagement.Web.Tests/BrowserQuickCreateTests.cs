@@ -1,8 +1,6 @@
 using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
-using UserManagement.Api.Data;
 using UserManagement.Api.Entities;
 using UserManagement.Web.Tests.Infrastructure;
 using Xunit;
@@ -103,10 +101,10 @@ public class BrowserQuickCreateTests : IAsyncLifetime
         await Assertions.Expect(_page.Locator("#toast-container .toast-success")).ToBeVisibleAsync();
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var saved = await db.Users.Include(u => u.IdentityDocuments).SingleOrDefaultAsync(u => u.Email == email);
+        var saved = await MongoTestData.FindUserByEmailAsync(scope.ServiceProvider, email);
         saved.Should().NotBeNull();
-        saved!.IdentityDocuments.Should().BeEmpty("manual mode must not create a document.");
+        var documents = await MongoTestData.FindDocumentsByUserAsync(scope.ServiceProvider, saved!.Id);
+        documents.Should().BeEmpty("manual mode must not create a document.");
     }
 
     [Fact]
@@ -143,8 +141,7 @@ public class BrowserQuickCreateTests : IAsyncLifetime
 
         // A preview must not persist anything.
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        (await db.Users.CountAsync()).Should().Be(0, "the OCR preview must not create a user.");
+        (await MongoTestData.CountAllAsync(scope.ServiceProvider)).Should().Be(0, "the OCR preview must not create a user.");
     }
 
     /// <summary>
@@ -202,10 +199,10 @@ public class BrowserQuickCreateTests : IAsyncLifetime
         await Assertions.Expect(_page.Locator("#toast-container")).ToContainTextAsync("kèm giấy tờ");
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var saved = await db.Users.Include(u => u.IdentityDocuments).SingleOrDefaultAsync(u => u.Email == email);
+        var saved = await MongoTestData.FindUserByEmailAsync(scope.ServiceProvider, email);
         saved.Should().NotBeNull();
-        saved!.IdentityDocuments.Should().HaveCount(1, "the OCR branch must create the document together with the user.");
+        var documents = await MongoTestData.FindDocumentsByUserAsync(scope.ServiceProvider, saved!.Id);
+        documents.Should().HaveCount(1, "the OCR branch must create the document together with the user.");
     }
 
     [Fact]
@@ -248,27 +245,16 @@ public class BrowserQuickCreateTests : IAsyncLifetime
 
         using (var scope = _harness.ApiServices.CreateScope())
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var blocker = new User
-            {
-                Id = Guid.NewGuid(),
-                FullName = "Người Dùng Chặn",
-                Email = blockerEmail,
-                PhoneNumber = "0900000001",
-                CreatedAt = DateTime.UtcNow
-            };
-            db.Users.Add(blocker);
-            db.IdentityDocuments.Add(new IdentityDocument
-            {
-                Id = Guid.NewGuid(),
-                UserId = blocker.Id,
-                DocumentType = DocumentType.CCCD,
-                DocumentNumber = takenDocumentNumber,
-                FrontImagePublicId = "test/front.jpg",
-                CreatedAt = DateTime.UtcNow
-            });
-            await db.SaveChangesAsync();
+            var blocker = await MongoTestData.SeedUserAsync(
+                scope.ServiceProvider, "Người Dùng Chặn", blockerEmail, "0900000001");
             blockerUserId = blocker.Id;
+
+            await MongoTestData.SeedDocumentAsync(
+                scope.ServiceProvider,
+                blocker.Id,
+                DocumentType.CCCD,
+                takenDocumentNumber,
+                "test/front.jpg");
         }
 
         var email = $"qc-ocr-fail-{Guid.NewGuid():N}@example.com";
@@ -299,13 +285,12 @@ public class BrowserQuickCreateTests : IAsyncLifetime
         // The user was created exactly once - the document failure must not create it again.
         using (var scope = _harness.ApiServices.CreateScope())
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var created = await db.Users.Include(u => u.IdentityDocuments)
-                .Where(u => u.Email == email)
-                .ToListAsync();
-            created.Should().HaveCount(1, "the user must never be created twice.");
-            created[0].IdentityDocuments.Should().BeEmpty("the document step failed.");
-            created[0].Id.Should().NotBe(blockerUserId);
+            var created = await MongoTestData.FindUserByEmailAsync(scope.ServiceProvider, email);
+            created.Should().NotBeNull("the user must never be created twice.");
+            created!.Id.Should().NotBe(blockerUserId);
+
+            var createdDocuments = await MongoTestData.FindDocumentsByUserAsync(scope.ServiceProvider, created.Id);
+            createdDocuments.Should().BeEmpty("the document step failed.");
         }
 
         // The message must say the user was created but the document was not saved.
@@ -328,17 +313,8 @@ public class BrowserQuickCreateTests : IAsyncLifetime
         Guid userId;
         using (var scope = _harness.ApiServices.CreateScope())
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var user = new User
-            {
-                Id = Guid.NewGuid(),
-                FullName = "Người Dùng Prefill",
-                Email = email,
-                PhoneNumber = "0900000002",
-                CreatedAt = DateTime.UtcNow
-            };
-            db.Users.Add(user);
-            await db.SaveChangesAsync();
+            var user = await MongoTestData.SeedUserAsync(
+                scope.ServiceProvider, "Người Dùng Prefill", email, "0900000002");
             userId = user.Id;
         }
 

@@ -1,100 +1,54 @@
-using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-using UserManagement.Api.Data;
+﻿using FluentAssertions;
+using MongoDB.Driver;
+using UserManagement.Api.Data.Mongo.Documents;
 using UserManagement.Api.Entities;
+using UserManagement.Api.Tests.Infrastructure;
 using Xunit;
 
 namespace UserManagement.Api.Tests.Data;
 
 /// <summary>
-/// Integration tests for the EF Core data layer. They connect to a real SQL Server instance
-/// (LocalDB or full SQL Server) because the unique filtered indexes and global query filter
-/// cannot be exercised against an in-memory provider. The test database is created fresh for
-/// each test class and dropped on disposal so the suite is self-contained.
+/// Integration tests for the MongoDB data layer. They connect to a real MongoDB
+/// instance because the unique partial indexes cannot be exercised against an
+/// in-memory double. The test database is created fresh for each test class and
+/// dropped on disposal so the suite is self-contained.
+///
+/// The MongoDB server is not started by the tests - the connection string comes from
+/// the <c>MONGODB_TEST_URI</c> environment variable (fallback:
+/// <c>mongodb://127.0.0.1:27017</c>).
 /// </summary>
-public class DatabaseConstraintTests : IAsyncLifetime
+public class DatabaseConstraintTests : MongoTestBase
 {
-    private readonly string _databaseName = $"UserManagementDb_Test_{Guid.NewGuid():N}";
-    private DbContextOptions<ApplicationDbContext> _options = null!;
-    private ApplicationDbContext _context = null!;
-
-    public async Task InitializeAsync()
-    {
-        var masterConnectionString =
-            "Server=localhost;Database=master;Trusted_Connection=True;TrustServerCertificate=True";
-
-        await using (var setup = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlServer(masterConnectionString)
-            .Options))
-        {
-            await setup.Database.ExecuteSqlRawAsync($"CREATE DATABASE [{_databaseName}];");
-        }
-
-        var connectionString =
-            $"Server=localhost;Database={_databaseName};Trusted_Connection=True;TrustServerCertificate=True";
-
-        _options = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlServer(connectionString)
-            .EnableSensitiveDataLogging(false)
-            .Options;
-
-        _context = new ApplicationDbContext(_options);
-        await _context.Database.MigrateAsync();
-    }
-
-    public async Task DisposeAsync()
-    {
-        await _context.DisposeAsync();
-        var masterConnectionString =
-            "Server=localhost;Database=master;Trusted_Connection=True;TrustServerCertificate=True";
-        await using var setup = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlServer(masterConnectionString)
-            .Options);
-        await setup.Database.ExecuteSqlRawAsync(
-            $"IF DB_ID('{_databaseName}') IS NOT NULL BEGIN ALTER DATABASE [{_databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_databaseName}]; END");
-    }
-
-    private static User NewUser(string email, string phone, string name = "Nguyen Van A") => new()
-    {
-        Id = Guid.NewGuid(),
-        FullName = name,
-        FullNameSearch = User.BuildFullNameSearch(name),
-        Email = email.ToLowerInvariant(),
-        PhoneNumber = phone,
-        CreatedAt = DateTime.UtcNow,
-        IsDeleted = false
-    };
-
     // ---------- BR-01 / UX_Users_Email ----------
 
     [Fact]
     public async Task Duplicate_Email_On_Active_User_Is_Rejected()
     {
-        _context.Users.Add(NewUser("a@example.com", "0912345678"));
-        await _context.SaveChangesAsync();
+        await Users.InsertAsync(NewUser("a@example.com", "0912345678"));
 
-        _context.Users.Add(NewUser("A@example.COM", "0987654321"));
-        Func<Task> act = async () => await _context.SaveChangesAsync();
+        // The unique partial index (isDeleted = false) must reject the second insert.
+        // The e-mail is written in a different case on purpose: the value is
+        // normalized to lower case before it is stored, so it collides as well.
+        Func<Task> act = async () => await Users.InsertAsync(NewUser("A@example.COM", "0987654321"));
 
-        await act.Should().ThrowAsync<DbUpdateException>();
+        await act.Should().ThrowAsync<MongoWriteException>()
+                 .Where(e => e.WriteError != null && e.WriteError.Category == ServerErrorCategory.DuplicateKey);
     }
 
     [Fact]
     public async Task Email_Can_Be_Reused_After_Soft_Delete()
     {
         var first = NewUser("a@example.com", "0912345678");
-        _context.Users.Add(first);
-        await _context.SaveChangesAsync();
+        await Users.InsertAsync(first);
 
-        first.IsDeleted = true;
-        first.DeletedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        await Users.SoftDeleteAsync(first.Id, DateTime.UtcNow);
 
-        _context.Users.Add(NewUser("a@example.com", "0987654321"));
-        await _context.SaveChangesAsync();
+        // The partial filter excludes the soft-deleted document, so the e-mail is free again.
+        await Users.InsertAsync(NewUser("a@example.com", "0987654321"));
 
-        var all = await _context.Users.IgnoreQueryFilters().ToListAsync();
+        var all = await Context.GetCollection<UserDocument>()
+            .Find(Builders<UserDocument>.Filter.Empty)
+            .ToListAsync();
         all.Should().HaveCount(2);
     }
 
@@ -103,34 +57,35 @@ public class DatabaseConstraintTests : IAsyncLifetime
     [Fact]
     public async Task Duplicate_PhoneNumber_On_Active_User_Is_Rejected()
     {
-        _context.Users.Add(NewUser("a@example.com", "0912345678"));
-        await _context.SaveChangesAsync();
+        await Users.InsertAsync(NewUser("a@example.com", "0912345678"));
 
-        _context.Users.Add(NewUser("b@example.com", "0912345678"));
-        Func<Task> act = async () => await _context.SaveChangesAsync();
+        Func<Task> act = async () => await Users.InsertAsync(NewUser("c@example.com", "0912345678"));
 
-        await act.Should().ThrowAsync<DbUpdateException>();
+        await act.Should().ThrowAsync<MongoWriteException>()
+                 .Where(e => e.WriteError != null && e.WriteError.Category == ServerErrorCategory.DuplicateKey);
     }
 
-    // ---------- Global query filter ----------
+    // ---------- Soft-delete filter (replaces the EF Core global query filter) ----------
 
     [Fact]
-    public async Task Global_Query_Filter_Hides_Soft_Deleted_Users()
+    public async Task Active_Filter_Hides_Soft_Deleted_Users()
     {
         var u1 = NewUser("a@example.com", "0912345678");
         var u2 = NewUser("b@example.com", "0987654321");
-        _context.Users.AddRange(u1, u2);
-        await _context.SaveChangesAsync();
+        await Users.InsertAsync(u1);
+        await Users.InsertAsync(u2);
 
-        u1.IsDeleted = true;
-        u1.DeletedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        await Users.SoftDeleteAsync(u1.Id, DateTime.UtcNow);
 
-        var visible = await _context.Users.ToListAsync();
-        visible.Should().HaveCount(1);
-        visible[0].Id.Should().Be(u2.Id);
+        var visible = await Users.GetByIdAsync(u1.Id);
+        visible.Should().BeNull("a soft-deleted user must be hidden by the normal queries");
 
-        var all = await _context.Users.IgnoreQueryFilters().ToListAsync();
+        var stillThere = await Users.GetByIdAsync(u1.Id, includeDeleted: true);
+        stillThere.Should().NotBeNull();
+
+        var all = await Context.GetCollection<UserDocument>()
+            .Find(Builders<UserDocument>.Filter.Empty)
+            .ToListAsync();
         all.Should().HaveCount(2);
     }
 
@@ -140,30 +95,15 @@ public class DatabaseConstraintTests : IAsyncLifetime
     public async Task User_Cannot_Have_Two_Documents_Of_Same_Type()
     {
         var user = NewUser("a@example.com", "0912345678");
-        _context.Users.Add(user);
-        await _context.SaveChangesAsync();
+        await Users.InsertAsync(user);
 
-        _context.IdentityDocuments.Add(new IdentityDocument
-        {
-            Id = Guid.NewGuid(),
-            UserId = user.Id,
-            DocumentType = DocumentType.CCCD,
-            DocumentNumber = "079095001234",
-            FrontImagePublicId = "x.jpg"
-        });
-        await _context.SaveChangesAsync();
+        await Documents.InsertAsync(NewDocument(user.Id, DocumentType.CCCD, "079095001234", "x.jpg"));
 
-        _context.IdentityDocuments.Add(new IdentityDocument
-        {
-            Id = Guid.NewGuid(),
-            UserId = user.Id,
-            DocumentType = DocumentType.CCCD,
-            DocumentNumber = "079095001235",
-            FrontImagePublicId = "y.jpg"
-        });
+        Func<Task> act = async () => await Documents.InsertAsync(
+            NewDocument(user.Id, DocumentType.CCCD, "079095001235", "y.jpg"));
 
-        Func<Task> act = async () => await _context.SaveChangesAsync();
-        await act.Should().ThrowAsync<DbUpdateException>();
+        await act.Should().ThrowAsync<MongoWriteException>()
+                 .Where(e => e.WriteError != null && e.WriteError.Category == ServerErrorCategory.DuplicateKey);
     }
 
     // ---------- BR-11: UX_IdentityDocuments_Type_Number ----------
@@ -173,89 +113,66 @@ public class DatabaseConstraintTests : IAsyncLifetime
     {
         var u1 = NewUser("a@example.com", "0912345678");
         var u2 = NewUser("b@example.com", "0987654321");
-        _context.Users.AddRange(u1, u2);
-        await _context.SaveChangesAsync();
+        await Users.InsertAsync(u1);
+        await Users.InsertAsync(u2);
 
-        _context.IdentityDocuments.Add(new IdentityDocument
-        {
-            Id = Guid.NewGuid(),
-            UserId = u1.Id,
-            DocumentType = DocumentType.CCCD,
-            DocumentNumber = "079095001234",
-            FrontImagePublicId = "a.jpg"
-        });
-        await _context.SaveChangesAsync();
+        await Documents.InsertAsync(NewDocument(u1.Id, DocumentType.CCCD, "079095001234", "a.jpg"));
 
-        _context.IdentityDocuments.Add(new IdentityDocument
-        {
-            Id = Guid.NewGuid(),
-            UserId = u2.Id,
-            DocumentType = DocumentType.CCCD,
-            DocumentNumber = "079095001234",
-            FrontImagePublicId = "b.jpg"
-        });
+        Func<Task> act = async () => await Documents.InsertAsync(
+            NewDocument(u2.Id, DocumentType.CCCD, "079095001234", "b.jpg"));
 
-        Func<Task> act = async () => await _context.SaveChangesAsync();
-        await act.Should().ThrowAsync<DbUpdateException>();
+        await act.Should().ThrowAsync<MongoWriteException>()
+                 .Where(e => e.WriteError != null && e.WriteError.Category == ServerErrorCategory.DuplicateKey);
     }
 
     [Fact]
     public async Task Same_Document_Number_Allowed_For_Different_Document_Types()
     {
         var u1 = NewUser("a@example.com", "0912345678");
-        _context.Users.Add(u1);
-        await _context.SaveChangesAsync();
+        await Users.InsertAsync(u1);
 
-        _context.IdentityDocuments.AddRange(
-            new IdentityDocument
-            {
-                Id = Guid.NewGuid(),
-                UserId = u1.Id,
-                DocumentType = DocumentType.CCCD,
-                DocumentNumber = "079095001234",
-                FrontImagePublicId = "a.jpg"
-            },
-            new IdentityDocument
-            {
-                Id = Guid.NewGuid(),
-                UserId = u1.Id,
-                DocumentType = DocumentType.CMND,
-                DocumentNumber = "079095001234",
-                FrontImagePublicId = "b.jpg"
-            });
-
-        await _context.SaveChangesAsync();
+        await Documents.InsertAsync(NewDocument(u1.Id, DocumentType.CCCD, "079095001234", "a.jpg"));
+        await Documents.InsertAsync(NewDocument(u1.Id, DocumentType.CMND, "079095001234", "b.jpg"));
     }
 
-    // ---------- FK delete behavior ----------
+    // ---------- Referential integrity ----------
 
     [Fact]
-    public async Task Deleting_User_With_Documents_Is_Restricted()
+    public async Task Deleting_A_User_Does_Not_Delete_Its_Documents_Automatically()
     {
+        // The SQL Server schema used ON DELETE RESTRICT: the database refuses to delete
+        // a user that still has documents. MongoDB has no foreign keys, so the
+        // application is responsible for deleting the dependents first (see
+        // UserService.SoftDeleteAsync). This test documents that the repository does
+        // NOT cascade on its own - the service does it explicitly.
         var user = NewUser("a@example.com", "0912345678");
-        _context.Users.Add(user);
-        await _context.SaveChangesAsync();
+        await Users.InsertAsync(user);
 
-        _context.IdentityDocuments.Add(new IdentityDocument
-        {
-            Id = Guid.NewGuid(),
-            UserId = user.Id,
-            DocumentType = DocumentType.Passport,
-            DocumentNumber = "B1234567",
-            FrontImagePublicId = "p.jpg"
-        });
-        await _context.SaveChangesAsync();
+        await Documents.InsertAsync(NewDocument(user.Id, DocumentType.Passport, "B1234567", "p.jpg"));
 
-        // Attempt a hard delete directly via SQL so we exercise only the database constraint
-        // (the EF Core global query filter otherwise triggers an in-memory cascade check).
-        // Expect the FK with ON DELETE NO ACTION to surface as SqlException.
-        Func<Task> act = async () => await _context.Database.ExecuteSqlRawAsync(
-            "DELETE FROM Users WHERE Id = {0}", user.Id);
-        await act.Should().ThrowAsync<Exception>();
+        // Hard-deleting the user leaves the documents behind - the repository never
+        // removes them implicitly.
+        var deleted = await Context.GetCollection<UserDocument>()
+            .DeleteOneAsync(Builders<UserDocument>.Filter.Eq(u => u.Id, user.Id));
+        deleted.DeletedCount.Should().Be(1);
 
-        // User should still be present.
-        var stillThere = await _context.Users.IgnoreQueryFilters()
-            .AnyAsync(u => u.Id == user.Id);
-        stillThere.Should().BeTrue();
+        var orphans = await Documents.CountByUserAsync(user.Id);
+        orphans.Should().Be(1, "the repository must not cascade - the service removes the dependents explicitly");
     }
+
+    // ---------- Helpers ----------
+
+    private static IdentityDocument NewDocument(
+        Guid userId,
+        DocumentType type,
+        string number,
+        string frontPublicId) => new()
+    {
+        Id = Guid.NewGuid(),
+        UserId = userId,
+        DocumentType = type,
+        DocumentNumber = number,
+        FrontImagePublicId = frontPublicId,
+        CreatedAt = DateTime.UtcNow
+    };
 }

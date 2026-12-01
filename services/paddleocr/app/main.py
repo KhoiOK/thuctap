@@ -9,6 +9,7 @@ normalize dates, ...) lives in the .NET backend, which is the single source of t
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional
@@ -17,6 +18,7 @@ import numpy as np
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger("paddleocr")
 logging.basicConfig(level=logging.INFO)
@@ -102,6 +104,9 @@ class OcrResponse(BaseModel):
     fields: Dict[str, OcrField] = {}
     rawText: Dict[str, str] = {}
     processingTimeMs: int = 0
+    # The duration of each stage of the pipeline. It contains no personal data -
+    # only the number of milliseconds each step took.
+    stageTimingsMs: Dict[str, int] = {}
     warnings: List[str] = []
     error: Optional[str] = None
 
@@ -112,29 +117,155 @@ class HealthResponse(BaseModel):
     modelsLoaded: bool = False
 
 
-# The PaddleOCR instance is created lazily so the container starts fast and the health
-# endpoint can answer while the models are still loading.
+# ---------------------------------------------------------------------------
+# The engine and its thread
+# ---------------------------------------------------------------------------
+#
+# The PaddleOCR engine has a THREAD AFFINITY: `engine.predict()` raises
+# "RuntimeError: Unknown exception" when it is called from a thread other than the
+# one that created the engine (see `test_thread_affinity.py`). The engine must
+# therefore
+#   1. be created on ONE dedicated thread, and
+#   2. only ever be used from that very thread.
+#
+# The OCR itself is CPU-bound and takes seconds, so running it on the event loop
+# would block every other request (including /health). The dedicated worker
+# thread moves the work off the event loop; the handler awaits the result.
+#
+# The worker is created lazily so the container still starts fast, and it is
+# created ONCE for the whole application (the models are never reloaded).
+
+import queue
+import threading
+
 _engine = None
 _models_loaded = False
 
 
+class _EngineWorker:
+    """Owns the PaddleOCR engine and pins it to one dedicated thread."""
+
+    def __init__(self) -> None:
+        self._requests: "queue.Queue" = queue.Queue()
+        self._ready = threading.Event()
+        self._error: Optional[BaseException] = None
+        self._thread = threading.Thread(
+            target=self._run, name="paddleocr-engine", daemon=True)
+        self._thread.start()
+        self._ready.wait()
+        if self._error is not None:
+            raise self._error
+
+    def _run(self) -> None:
+        try:
+            self._engine = _create_engine()
+        except BaseException as exc:  # noqa: BLE001
+            self._error = exc
+            self._ready.set()
+            return
+
+        self._ready.set()
+
+        while True:
+            item = self._requests.get()
+            if item is None:
+                return
+            image, done, finished = item
+            try:
+                done[0] = (list(self._engine.predict(image)), None)
+            except Exception as exc:  # noqa: BLE001
+                done[0] = (None, exc)
+            finally:
+                finished.set()
+
+    def predict(self, image: "np.ndarray"):
+        """Runs the prediction on the engine thread and waits for the result."""
+        done: list = [None]
+        finished = threading.Event()
+        self._requests.put((image, done, finished))
+        finished.wait()
+        result, error = done[0]
+        if error is not None:
+            raise error
+        return result
+
+
+def _create_engine():
+    """Builds the PaddleOCR engine.
+
+    The detector resolution is set explicitly, because the PaddleOCR default is
+    far too coarse for a photographed card: `limit_side_len=64` with
+    `limit_type=min` detects only a handful of text boxes.
+
+    `text_det_limit_side_len=960` with `text_det_limit_type="max"` was measured
+    against the golden test set (`experiment_det_resolution.py`,
+    `experiment_address.py`, `measure_accuracy.py`):
+      - the field accuracy rose from 64.7 % to 94.1 %
+      - the merged address kept BOTH lines (the place of origin AND the place of
+        residence), which the live test `BrowserLiveOcrTests` requires
+      - the cost is ~686 ms per two-sided scan (+9.5 %): measured on the same
+        machine, with both configurations running at the same time
+        (p50 7186 ms for 64/min vs 7872 ms for 960/max)
+
+    A SMALLER side length is not enough: with `limit_type="min"` the shorter
+    side of the photo is used, which drops the fine print of the card.
+
+    The two values can be overridden through the environment so that both
+    configurations can be benchmarked on the same machine at the same time:
+    `OCR_DET_LIMIT_SIDE_LEN` and `OCR_DET_LIMIT_TYPE`.
+    """
+    from paddleocr import PaddleOCR
+
+    return PaddleOCR(
+        lang="vi",
+        # The card is photographed in any orientation. Without the orientation
+        # classifier the text lines are returned in a meaningless order and the
+        # bounding boxes are vertical, so a label and its value cannot be paired.
+        # The classifier rotates the card upright, which makes the reading order
+        # reliable again.
+        use_doc_orientation_classify=True,
+        use_doc_unwarping=False,
+        use_textline_orientation=False,
+        # The resolution of the image the detector works on. The default (64, min)
+        # loses most of the text of a photographed card.
+        text_det_limit_side_len=DETECTOR_LIMIT_SIDE_LEN,
+        text_det_limit_type=DETECTOR_LIMIT_TYPE,
+    )
+
+
+# The resolution of the image the text detector works on, and how it is applied.
+# See `_create_engine`.
+DETECTOR_LIMIT_SIDE_LEN = int(os.environ.get("OCR_DET_LIMIT_SIDE_LEN", "960"))
+DETECTOR_LIMIT_TYPE = os.environ.get("OCR_DET_LIMIT_TYPE", "max")
+
+_engine_worker: Optional[_EngineWorker] = None
+_engine_worker_lock = threading.Lock()
+
+
+def get_engine_worker() -> _EngineWorker:
+    """Returns the singleton engine worker, creating it on first use."""
+    global _engine_worker
+    if _engine_worker is None:
+        with _engine_worker_lock:
+            if _engine_worker is None:
+                logger.info("Loading the PaddleOCR model on the engine thread ...")
+                _engine_worker = _EngineWorker()
+                logger.info("The PaddleOCR model is ready.")
+    return _engine_worker
+
+
 def get_engine():
+    """Returns the engine itself.
+
+    Kept for the tests and the diagnostic scripts, which call the engine
+    directly from the main thread. The HTTP endpoint uses
+    `get_engine_worker()` instead, because the engine may only be used from the
+    thread that created it.
+    """
     global _engine, _models_loaded
     if _engine is None:
-        from paddleocr import PaddleOCR
-
         logger.info("Loading the PaddleOCR model ...")
-        _engine = PaddleOCR(
-            lang="vi",
-            # The card is photographed in any orientation. Without the orientation
-            # classifier the text lines are returned in a meaningless order and the
-            # bounding boxes are vertical, so a label and its value cannot be paired.
-            # The classifier rotates the card upright, which makes the reading order
-            # reliable again.
-            use_doc_orientation_classify=True,
-            use_doc_unwarping=False,
-            use_textline_orientation=False,
-        )
+        _engine = _create_engine()
         _models_loaded = True
         logger.info("The PaddleOCR model is ready.")
     return _engine
@@ -167,6 +298,12 @@ def preprocess_image(raw: bytes) -> "np.ndarray":
         enhanced = cv2.resize(enhanced, (new_width, target_height), interpolation=cv2.INTER_AREA)
 
     # Light denoise.
+    #
+    # `fastNlMeansDenoising` costs ~265 ms per side (measured on the reference
+    # machine) but it must NOT be replaced: the cheaper filters that were tried
+    # (`bilateralFilter`, `medianBlur`, none) lost accuracy on a real photo - the
+    # bilateral filter dropped the real card from 5/5 to 2/5 extracted fields
+    # (`experiment_ab.py`). The denoise is part of what makes the text readable.
     enhanced = cv2.fastNlMeansDenoising(enhanced, None, 10, 7, 21)
 
     # PaddleOCR 3.x expects a 3-channel BGR image (it unpacks img.shape into
@@ -1025,7 +1162,39 @@ def parse_mrz(lines: List[str], printed_number: str = "") -> Dict[str, str]:
 
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
-    return HealthResponse(status="ok", engine=ENGINE_VERSION, modelsLoaded=_models_loaded)
+    # The models are loaded lazily on the engine thread. `modelsLoaded` reports
+    # whether the engine is ready - it stays False until the first OCR call.
+    return HealthResponse(
+        status="ok",
+        engine=ENGINE_VERSION,
+        modelsLoaded=_engine_worker is not None,
+    )
+
+
+@app.on_event("startup")
+def warm_up_the_engine() -> None:
+    """Loads the model and runs one prediction in the background.
+
+    Without this the FIRST request has to wait for the model to load (~11 s on
+    the reference machine) - a delay that hits the first real user after a
+    deployment. The warm-up runs on the engine thread in the background, so the
+    health check answers immediately and the startup does not fail when the
+    model is missing.
+    """
+    def warm() -> None:
+        try:
+            worker = get_engine_worker()
+            # A tiny blank image: enough to build every inference graph, without
+            # reading anything from the disk.
+            import numpy as np
+
+            blank = np.full((32, 320, 3), 255, dtype=np.uint8)
+            worker.predict(blank)
+            logger.info("The OCR engine is warm.")
+        except Exception:  # noqa: BLE001 - a failed warm-up must not kill the app
+            logger.exception("The OCR warm-up failed - the service still starts.")
+
+    threading.Thread(target=warm, name="paddleocr-warmup", daemon=True).start()
 
 
 @app.post("/ocr/identity-document")
@@ -1036,22 +1205,36 @@ async def ocr_identity_document(
 ) -> JSONResponse:
     started = time.perf_counter()
     warnings: List[str] = []
+    # The stage timings. They contain no PII - only the duration of each step.
+    stages: Dict[str, int] = {}
 
     try:
+        read_started = time.perf_counter()
         front_bytes = await front.read()
         if not front_bytes:
             raise ValueError("Ảnh mặt trước rỗng.")
 
         back_bytes = await back.read() if back is not None else b""
+        stages["readMs"] = int((time.perf_counter() - read_started) * 1000)
 
-        engine = get_engine()
+        worker = get_engine_worker()
 
         raw_text: Dict[str, str] = {}
         front_fields: Dict[str, OcrField] = {}
         back_fields: Dict[str, OcrField] = {}
 
+        # ---- the front side ----
+        preprocess_started = time.perf_counter()
         front_image = preprocess_image(front_bytes)
-        result = engine.predict(front_image)
+        stages["preprocessFrontMs"] = int((time.perf_counter() - preprocess_started) * 1000)
+
+        ocr_started = time.perf_counter()
+        # The prediction runs on the engine thread (see `_EngineWorker`), so the
+        # event loop stays free while the CPU is busy.
+        result = await run_in_threadpool(worker.predict, front_image)
+        stages["ocrFrontMs"] = int((time.perf_counter() - ocr_started) * 1000)
+
+        extract_started = time.perf_counter()
         front_lines, front_text = extract_lines(result)
         raw_text["front"] = front_text
 
@@ -1063,12 +1246,21 @@ async def ocr_identity_document(
         front_fields = find_fields_geo(front_geo, FRONT_LABELS, "front")
         if not front_fields:
             front_fields = find_fields(front_lines, FRONT_LABELS, "front")
+        stages["extractFrontMs"] = int((time.perf_counter() - extract_started) * 1000)
 
         mrz: Dict[str, str] = {}
 
         if back_bytes:
+            # ---- the back side ----
+            preprocess_started = time.perf_counter()
             back_image = preprocess_image(back_bytes)
-            back_result = engine.predict(back_image)
+            stages["preprocessBackMs"] = int((time.perf_counter() - preprocess_started) * 1000)
+
+            ocr_started = time.perf_counter()
+            back_result = await run_in_threadpool(worker.predict, back_image)
+            stages["ocrBackMs"] = int((time.perf_counter() - ocr_started) * 1000)
+
+            extract_started = time.perf_counter()
             back_lines, back_text = extract_lines(back_result)
             raw_text["back"] = back_text
 
@@ -1088,9 +1280,10 @@ async def ocr_identity_document(
                     break
 
             mrz = parse_mrz(back_lines, printed_number)
+            stages["extractBackMs"] = int((time.perf_counter() - extract_started) * 1000)
 
+        normalize_started = time.perf_counter()
         fields = canonical_field_names({**front_fields, **back_fields})
-
         # The MRZ is machine-readable and therefore more reliable than the printed
         # field: on a photo the OCR of "Số CCCD" is regularly mangled
         # ("số/No.048203001078"). The MRZ value wins, but only when the printed
@@ -1118,6 +1311,7 @@ async def ocr_identity_document(
             )
 
         if not fields:
+            stages["normalizeMs"] = int((time.perf_counter() - normalize_started) * 1000)
             processing = int((time.perf_counter() - started) * 1000)
             return JSONResponse(
                 status_code=422,
@@ -1128,6 +1322,7 @@ async def ocr_identity_document(
                     "fields": {},
                     "rawText": raw_text,
                     "processingTimeMs": processing,
+                    "stageTimingsMs": stages,
                     "error": (
                         "Không nhận dạng được vùng chữ trên ảnh mặt trước. "
                         "Vui lòng chụp lại ảnh rõ nét hơn."
@@ -1137,6 +1332,8 @@ async def ocr_identity_document(
 
         if not front_fields:
             warnings.append("Không đọc được 'Số giấy tờ' rõ ràng.")
+
+        stages["normalizeMs"] = int((time.perf_counter() - normalize_started) * 1000)
 
         processing = int((time.perf_counter() - started) * 1000)
         return JSONResponse(
@@ -1148,6 +1345,7 @@ async def ocr_identity_document(
                 "fields": {k: v.model_dump() for k, v in fields.items()},
                 "rawText": raw_text,
                 "processingTimeMs": processing,
+                "stageTimingsMs": stages,
                 "warnings": warnings,
             },
         )
@@ -1164,6 +1362,7 @@ async def ocr_identity_document(
                 "fields": {},
                 "rawText": {},
                 "processingTimeMs": processing,
+                "stageTimingsMs": stages,
                 "error": f"Lỗi khi quét ảnh: {exc}",
             },
         )

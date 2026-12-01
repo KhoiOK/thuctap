@@ -1,13 +1,10 @@
-using FluentAssertions;
+﻿using FluentAssertions;
 using Microsoft.AspNetCore.Http;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.PixelFormats;
-using UserManagement.Api.Data;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Entities;
 using UserManagement.Api.Exceptions;
@@ -26,24 +23,11 @@ namespace UserManagement.Api.Tests.Services;
 /// orphaned (and permanently stored) copy of a PII document on the CDN.
 /// </summary>
 [Collection(nameof(ApiIntegrationCollection))]
-public class IdentityDocumentServiceCleanupTests : IAsyncLifetime
+public class IdentityDocumentServiceCleanupTests : MongoTestBase
 {
-    private TestApiFactory _factory = null!;
-    private IServiceScope _scope = null!;
-    private ApplicationDbContext _db = null!;
-
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
-        _factory = new TestApiFactory();
-        await _factory.InitializeAsync();
-        _scope = _factory.Services.CreateScope();
-        _db = _scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    }
-
-    public async Task DisposeAsync()
-    {
-        _scope?.Dispose();
-        if (_factory is not null) await _factory.DisposeAsync();
+        await base.InitializeAsync();
     }
 
     private static ImageValidator CreateValidator()
@@ -152,8 +136,7 @@ public class IdentityDocumentServiceCleanupTests : IAsyncLifetime
             PhoneNumber = "0912345678",
             CreatedAt = DateTime.UtcNow
         };
-        _db.Users.Add(user);
-        await _db.SaveChangesAsync();
+        await Users.InsertAsync(user);
         return user;
     }
 
@@ -165,7 +148,7 @@ public class IdentityDocumentServiceCleanupTests : IAsyncLifetime
         // The second upload (the back image) fails.
         var cloudinary = new FailingUploadCloudinary(failOnUploadIndex: 2);
         var service = new IdentityDocumentService(
-            _db, cloudinary, CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
+            Users, Documents, cloudinary, CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
 
         var request = new CreateIdentityDocumentRequest
         {
@@ -198,14 +181,13 @@ public class IdentityDocumentServiceCleanupTests : IAsyncLifetime
             BackImagePublicId = "identity-documents/back-old",
             CreatedAt = DateTime.UtcNow
         };
-        _db.IdentityDocuments.Add(doc);
-        await _db.SaveChangesAsync();
+        await Documents.InsertAsync(doc);
 
         // The first upload (the new front image) succeeds, the second one (the new back
         // image) fails.
         var cloudinary = new FailingUploadCloudinary(failOnUploadIndex: 2);
         var service = new IdentityDocumentService(
-            _db, cloudinary, CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
+            Users, Documents, cloudinary, CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
 
         var request = new UpdateIdentityDocumentRequest
         {
@@ -221,7 +203,7 @@ public class IdentityDocumentServiceCleanupTests : IAsyncLifetime
 
         // The database must still reference the OLD images - a failed update must not
         // leave the document pointing at a deleted asset.
-        var reloaded = await _db.IdentityDocuments.AsNoTracking().FirstAsync(d => d.Id == doc.Id);
+        var reloaded = await Documents.GetByIdAsync(doc.Id, user.Id);
         reloaded.FrontImagePublicId.Should().Be("identity-documents/front-old");
         reloaded.BackImagePublicId.Should().Be("identity-documents/back-old");
     }
@@ -240,14 +222,13 @@ public class IdentityDocumentServiceCleanupTests : IAsyncLifetime
             FrontImagePublicId = "identity-documents/front-old",
             CreatedAt = DateTime.UtcNow
         };
-        _db.IdentityDocuments.Add(doc);
-        await _db.SaveChangesAsync();
+        await Documents.InsertAsync(doc);
 
         // The upload count is tracked so we can assert that the validation happened
         // BEFORE any network call - the Passport rule must not have side effects.
         var cloudinary = new FailingUploadCloudinary(failOnUploadIndex: 1);
         var service = new IdentityDocumentService(
-            _db, cloudinary, CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
+            Users, Documents, cloudinary, CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
 
         var request = new UpdateIdentityDocumentRequest
         {

@@ -1,6 +1,5 @@
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using UserManagement.Api.Data;
+using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.Entities;
 using UserManagement.Api.FileStorage;
 
@@ -72,17 +71,13 @@ public class OcrCleanupService : BackgroundService
     internal async Task CleanupExpiredScansAsync(CancellationToken cancellationToken)
     {
         using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var scans = scope.ServiceProvider.GetRequiredService<IOcrExtractionResultRepository>();
         var cloudinary = scope.ServiceProvider.GetRequiredService<ICloudinaryStorage>();
         var time = scope.ServiceProvider.GetRequiredService<TimeProvider>();
 
         var now = time.GetUtcNow().UtcDateTime;
 
-        var expired = await db.OcrExtractionResults
-            .Where(o => (o.Status == OcrScanStatus.Completed || o.Status == OcrScanStatus.Failed)
-                        && o.ExpiresAt != null
-                        && o.ExpiresAt < now)
-            .ToListAsync(cancellationToken);
+        var expired = await scans.GetExpiredAsync(now, cancellationToken);
 
         if (expired.Count == 0)
         {
@@ -128,10 +123,9 @@ public class OcrCleanupService : BackgroundService
 
             record.Status = OcrScanStatus.Expired;
             record.ExpiresAt = null;
+            await scans.UpdateAsync(record, cancellationToken: cancellationToken);
             expiredNow++;
         }
-
-        await db.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Cleaned up {Count} expired OCR scan(s); {Pending} still pending because their assets could not be deleted.",

@@ -96,6 +96,7 @@ public class PaddleOcrClient : IPaddleOcrClient
         form.Add(new StringContent(documentType), "documentType");
 
         HttpResponseMessage response;
+        var started = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             response = await _http.PostAsync($"{_options.BaseUrl.TrimEnd('/')}/ocr/identity-document", form, cancellationToken);
@@ -108,6 +109,13 @@ public class PaddleOcrClient : IPaddleOcrClient
         {
             throw new OcrUnavailableException("Không thể kết nối tới dịch vụ quét tự động.", ex);
         }
+
+        // Only the timing and the size of the response are logged - never the images
+        // and never the recognized text (they contain personal data).
+        _logger.LogInformation(
+            "OCR engine call finished in {ElapsedMs} ms (HTTP {StatusCode}).",
+            started.ElapsedMilliseconds,
+            (int)response.StatusCode);
 
         using (response)
         {

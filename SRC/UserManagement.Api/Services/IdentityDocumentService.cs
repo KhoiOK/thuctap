@@ -1,5 +1,5 @@
-using Microsoft.EntityFrameworkCore;
-using UserManagement.Api.Data;
+using MongoDB.Driver;
+using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.DTOs.Users;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Entities;
@@ -49,20 +49,23 @@ public sealed record ImageStreamResult(
 /// </summary>
 public class IdentityDocumentService : IIdentityDocumentService
 {
-    private readonly ApplicationDbContext _db;
+    private readonly IUserRepository _users;
+    private readonly IIdentityDocumentRepository _documents;
     private readonly ICloudinaryStorage _cloudinary;
     private readonly ImageValidator _imageValidator;
     private readonly ILogger<IdentityDocumentService> _logger;
     private readonly TimeProvider _time;
 
     public IdentityDocumentService(
-        ApplicationDbContext db,
+        IUserRepository users,
+        IIdentityDocumentRepository documents,
         ICloudinaryStorage cloudinary,
         ImageValidator imageValidator,
         ILogger<IdentityDocumentService> logger,
         TimeProvider time)
     {
-        _db = db;
+        _users = users;
+        _documents = documents;
         _cloudinary = cloudinary;
         _imageValidator = imageValidator;
         _logger = logger;
@@ -75,12 +78,7 @@ public class IdentityDocumentService : IIdentityDocumentService
     {
         await EnsureUserExistsAsync(userId, cancellationToken);
 
-        var docs = await _db.IdentityDocuments
-            .AsNoTracking()
-            .Where(d => d.UserId == userId)
-            .OrderBy(d => d.DocumentType)
-            .ToListAsync(cancellationToken);
-
+        var docs = await _documents.ListByUserAsync(userId, cancellationToken);
         return docs.Select(MapToDto).ToList();
     }
 
@@ -90,9 +88,7 @@ public class IdentityDocumentService : IIdentityDocumentService
     {
         await EnsureUserExistsAsync(userId, cancellationToken);
 
-        var doc = await _db.IdentityDocuments
-            .AsNoTracking()
-            .FirstOrDefaultAsync(d => d.Id == documentId && d.UserId == userId, cancellationToken);
+        var doc = await _documents.GetByIdAsync(documentId, userId, cancellationToken);
 
         if (doc is null)
         {
@@ -191,10 +187,9 @@ public class IdentityDocumentService : IIdentityDocumentService
             CreatedAt = createdAt
         };
 
-        _db.IdentityDocuments.Add(doc);
         try
         {
-            await _db.SaveChangesAsync(cancellationToken);
+            await _documents.InsertAsync(doc, cancellationToken: cancellationToken);
         }
         catch
         {
@@ -258,8 +253,7 @@ public class IdentityDocumentService : IIdentityDocumentService
     {
         await EnsureUserExistsAsync(userId, cancellationToken);
 
-        var doc = await _db.IdentityDocuments
-            .FirstOrDefaultAsync(d => d.Id == documentId && d.UserId == userId, cancellationToken);
+        var doc = await _documents.GetByIdAsync(documentId, userId, cancellationToken);
 
         if (doc is null)
         {
@@ -350,7 +344,7 @@ public class IdentityDocumentService : IIdentityDocumentService
 
         try
         {
-            await _db.SaveChangesAsync(cancellationToken);
+            await _documents.UpdateAsync(doc, cancellationToken: cancellationToken);
         }
         catch
         {
@@ -371,8 +365,7 @@ public class IdentityDocumentService : IIdentityDocumentService
     {
         await EnsureUserExistsAsync(userId, cancellationToken);
 
-        var doc = await _db.IdentityDocuments
-            .FirstOrDefaultAsync(d => d.Id == documentId && d.UserId == userId, cancellationToken);
+        var doc = await _documents.GetByIdAsync(documentId, userId, cancellationToken);
 
         if (doc is null)
         {
@@ -382,8 +375,7 @@ public class IdentityDocumentService : IIdentityDocumentService
         var frontPublicId = doc.FrontImagePublicId;
         var backPublicId = doc.BackImagePublicId;
 
-        _db.IdentityDocuments.Remove(doc);
-        await _db.SaveChangesAsync(cancellationToken);
+        await _documents.DeleteAsync(documentId, userId, cancellationToken: cancellationToken);
 
         // Best-effort cleanup after DB commit (API-Spec §4: xóa DB trước, xóa file sau).
         await CleanupAssetsAsync(new[] { frontPublicId, backPublicId }, documentId);
@@ -400,9 +392,7 @@ public class IdentityDocumentService : IIdentityDocumentService
 
         await EnsureUserExistsAsync(userId, cancellationToken);
 
-        var doc = await _db.IdentityDocuments
-            .AsNoTracking()
-            .FirstOrDefaultAsync(d => d.Id == documentId && d.UserId == userId, cancellationToken);
+        var doc = await _documents.GetByIdAsync(documentId, userId, cancellationToken);
 
         if (doc is null)
         {
@@ -432,10 +422,8 @@ public class IdentityDocumentService : IIdentityDocumentService
 
     private async Task EnsureUserExistsAsync(Guid userId, CancellationToken cancellationToken)
     {
-        var exists = await _db.Users
-            .AsNoTracking()
-            .AnyAsync(u => u.Id == userId, cancellationToken);
-        if (!exists)
+        var exists = await _users.GetByIdAsync(userId, includeDeleted: false, cancellationToken);
+        if (exists is null)
         {
             throw new NotFoundException("Người dùng không tồn tại hoặc đã bị xóa.");
         }
@@ -443,13 +431,7 @@ public class IdentityDocumentService : IIdentityDocumentService
 
     private async Task EnsureDocumentTypeSlotAvailableAsync(Guid userId, DocumentType type, Guid? excludeDocumentId, CancellationToken cancellationToken)
     {
-        var query = _db.IdentityDocuments.Where(d => d.UserId == userId && d.DocumentType == type);
-        if (excludeDocumentId is not null)
-        {
-            query = query.Where(d => d.Id != excludeDocumentId.Value);
-        }
-
-        if (await query.AnyAsync(cancellationToken))
+        if (await _documents.ExistsForTypeAsync(userId, type, excludeDocumentId, cancellationToken))
         {
             throw new ConflictException("documentType",
                 $"Người dùng đã có giấy tờ loại {type}. Mỗi người dùng chỉ có một giấy tờ cho mỗi loại.");
@@ -459,13 +441,7 @@ public class IdentityDocumentService : IIdentityDocumentService
     private async Task EnsureDocumentNumberAvailableAsync(DocumentType type, string documentNumber, Guid? excludeDocumentId, CancellationToken cancellationToken)
     {
         var normalized = NormalizationHelpers.NormalizeDocumentNumber(type, documentNumber);
-        var query = _db.IdentityDocuments.Where(d => d.DocumentType == type && d.DocumentNumber == normalized);
-        if (excludeDocumentId is not null)
-        {
-            query = query.Where(d => d.Id != excludeDocumentId.Value);
-        }
-
-        if (await query.AnyAsync(cancellationToken))
+        if (await _documents.ExistsForNumberAsync(type, normalized, excludeDocumentId, cancellationToken))
         {
             throw new ConflictException("documentNumber",
                 "Số giấy tờ đã được đăng ký cho người dùng khác.");

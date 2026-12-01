@@ -1,0 +1,70 @@
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
+using MongoDB.Driver;
+
+namespace UserManagement.Api.Data.Mongo;
+
+/// <summary>
+/// Abstraction over the MongoDB database used by the repositories. It replaces the
+/// EF Core <c>DbContext</c>: instead of <c>DbSet&lt;T&gt;</c> it exposes typed
+/// collections, and it owns the single <see cref="IMongoClient"/> of the application.
+/// </summary>
+public interface IMongoDbContext
+{
+    /// <summary>The underlying database.</summary>
+    IMongoDatabase Database { get; }
+
+    /// <summary>The client used to create sessions for transactions.</summary>
+    IMongoClient Client { get; }
+
+    /// <summary>Returns the typed collection for the given document type.</summary>
+    IMongoCollection<TDocument> GetCollection<TDocument>();
+}
+
+/// <summary>
+/// Default <see cref="IMongoDbContext"/> implementation. The <see cref="IMongoClient"/>
+/// is a singleton (the driver maintains its own connection pool), the context itself is
+/// registered as a singleton as well because it holds no per-request state.
+/// </summary>
+public sealed class MongoDbContext : IMongoDbContext
+{
+    /// <summary>Name of the collection holding the users.</summary>
+    public const string UsersCollection = "users";
+
+    /// <summary>Name of the collection holding the identity documents.</summary>
+    public const string IdentityDocumentsCollection = "identityDocuments";
+
+    /// <summary>Name of the collection holding the OCR scan audit trail.</summary>
+    public const string OcrExtractionResultsCollection = "ocrExtractionResults";
+
+    private readonly IMongoDatabase _database;
+
+    public MongoDbContext(IMongoClient client, MongoDbOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(options);
+
+        Client = client;
+        _database = client.GetDatabase(options.DatabaseName);
+        Database = _database;
+    }
+
+    public IMongoDatabase Database { get; }
+
+    public IMongoClient Client { get; }
+
+    public IMongoCollection<TDocument> GetCollection<TDocument>()
+        => _database.GetCollection<TDocument>(CollectionName<TDocument>());
+
+    /// <summary>
+    /// Maps a document type to its collection name. Keeping the mapping in one place
+    /// makes the collection names easy to audit and lets the migration tool reuse them.
+    /// </summary>
+    public static string CollectionName<TDocument>() => typeof(TDocument) switch
+    {
+        var t when t == typeof(Documents.UserDocument) => UsersCollection,
+        var t when t == typeof(Documents.IdentityDocumentDocument) => IdentityDocumentsCollection,
+        var t when t == typeof(Documents.OcrExtractionResultDocument) => OcrExtractionResultsCollection,
+        _ => throw new InvalidOperationException($"No MongoDB collection is mapped for {typeof(TDocument).Name}.")
+    };
+}

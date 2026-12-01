@@ -209,11 +209,26 @@ Response `200`:
     "back": "CÓ GIÁ TRỊ ĐẾN NGÀY: 20/04/2036\n..."
   },
   "processingTimeMs": 1247,
+  "stageTimingsMs": {
+    "readMs": 0,
+    "preprocessFrontMs": 248,
+    "ocrFrontMs": 3134,
+    "extractFrontMs": 3,
+    "preprocessBackMs": 286,
+    "ocrBackMs": 2630,
+    "extractBackMs": 1,
+    "normalizeMs": 0
+  },
   "warnings": [
     "Không đọc được 'Địa chỉ' rõ ràng, độ tin cậy thấp."
   ]
 }
 ```
+
+`stageTimingsMs` là trường **tùy chọn**, chỉ dùng để theo dõi hiệu năng. Nó
+chỉ chứa thời gian (mili giây) của từng công đoạn — **không chứa dữ liệu cá
+nhân**. Xem `docs/OCR-Performance-Benchmark.md` để biết cách chạy benchmark và
+đọc chỉ số.
 
 Response `422` (không đọc được gì):
 
@@ -313,7 +328,7 @@ ngày sinh chỉ có **2 chữ số năm** → mặc định `2000 + yy` nếu k
 Service Python thực hiện (không ảnh hưởng ảnh gốc lưu trên Cloudinary):
 
 1. Resize về chiều cao 1600 px (giữ tỷ lệ).
-2. Lọc nhiễu nhẹ.
+2. Lọc nhiễu nhẹ (`fastNlMeansDenoising`).
 3. **Phân loại hướng tài liệu** (`use_doc_orientation_classify=True`): tự nhận diện và
    xoay ảnh về chiều đọc đúng (0/90/180/270 độ).
 
@@ -321,6 +336,24 @@ Service Python thực hiện (không ảnh hưởng ảnh gốc lưu trên Cloud
 
 > **Ghi chú (Phase 8.11):** CCCD chụp bằng điện thoại thường bị nghiêng và ảnh chụp
 > dọc trong khi bố cục thẻ là ngang. Bước phân loại hướng là bắt buộc, không phải tùy chọn.
+
+> **Lọc nhiễu KHÔNG được thay thế.** Các bộ lọc rẻ hơn đã được thử
+> (`bilateralFilter`, `medianBlur`, bỏ hẳn): `bilateralFilter` làm mất dòng
+> "nơi thường trú" trên ảnh thật (địa chỉ còn đúng 5/6 → 2/6 field). Xem
+> `docs/OCR-Performance-Benchmark.md`.
+
+##### Cấu hình detector
+
+Detector chạy ở độ phân giải **cố định**, không dùng mặc định của PaddleOCR:
+
+| Tham số | Giá trị | Vì sao |
+|---|---|---|
+| `text_det_limit_side_len` | `960` | Mặc định của PaddleOCR là `64` với `limit_type=min` — detector bỏ sót phần lớn chữ trên ảnh chụp. Đo trên bộ test chuẩn: độ chính xác field **75 % → 94,1 %**. |
+| `text_det_limit_type` | `"max"` | Với `"min"` cạnh ngắn của ảnh được dùng, làm mất dòng chữ nhỏ (bao gồm "nơi thường trú"). `"max"` giữ được **cả hai** dòng địa chỉ. |
+
+> Không được hạ `text_det_limit_side_len` xuống dưới `960` mà không chạy lại
+> `python services/paddleocr/measure_accuracy.py`: độ chính xác giảm rõ rệt
+> (ở `736` và `640` độ chính xác về lại mức cũ ~75 %).
 
 ### 3.4. Ngưỡng tin cậy
 

@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
-using Microsoft.EntityFrameworkCore;
+using MongoDB.Driver;
 using UserManagement.Api.Exceptions;
 using UserManagement.Api.FileStorage;
 
@@ -80,7 +80,17 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
                 (StatusCodes.Status404NotFound, nex.Message,
                     new Dictionary<string, string[]> { ["id"] = new[] { nex.Message } }),
 
-            DbUpdateException dbex when IsUniqueViolation(dbex) =>
+            // MongoDB duplicate key (error code 11000). It means a concurrent request
+            // won the race against the pre-check of the service - the same situation
+            // the SQL Server unique index produced. The message of the driver is NOT
+            // forwarded to the client: it contains the index name and the offending
+            // value, which would leak the e-mail / phone / document number of another
+            // user.
+            MongoWriteException mwe when IsDuplicateKey(mwe) =>
+                (StatusCodes.Status409Conflict, "Dữ liệu bị trùng.",
+                    new Dictionary<string, string[]> { ["conflict"] = new[] { "Dữ liệu bị trùng với bản ghi đã tồn tại." } }),
+
+            MongoBulkWriteException mbwe when IsDuplicateKey(mbwe) =>
                 (StatusCodes.Status409Conflict, "Dữ liệu bị trùng.",
                     new Dictionary<string, string[]> { ["conflict"] = new[] { "Dữ liệu bị trùng với bản ghi đã tồn tại." } }),
 
@@ -104,23 +114,17 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
         };
     }
 
-    private static bool IsUniqueViolation(DbUpdateException ex)
-    {
-        var inner = ex.InnerException;
-        while (inner is not null)
-        {
-            if (inner.GetType().Name == "SqlException")
-            {
-                var number = (int?)inner.GetType().GetProperty("Number")?.GetValue(inner);
-                if (number is 2627 or 2601)
-                {
-                    return true;
-                }
-            }
-            inner = inner.InnerException;
-        }
-        return false;
-    }
+    /// <summary>
+    /// MongoDB error code 11000 = duplicate key. The index name and the offending
+    /// value are deliberately NOT included in the response so that no PII leaks.
+    /// </summary>
+    private static bool IsDuplicateKey(MongoWriteException ex)
+        => ex.WriteError?.Category == ServerErrorCategory.DuplicateKey
+           || ex.WriteError?.Code == 11000
+           || ex.WriteError?.Code == 11001;
+
+    private static bool IsDuplicateKey(MongoBulkWriteException ex)
+        => ex.WriteErrors?.Any(e => e.Category == ServerErrorCategory.DuplicateKey || e.Code == 11000 || e.Code == 11001) == true;
 
     private static string TypeForStatus(int statusCode) => statusCode switch
     {

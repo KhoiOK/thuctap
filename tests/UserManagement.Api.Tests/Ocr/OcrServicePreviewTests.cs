@@ -1,13 +1,11 @@
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.PixelFormats;
-using UserManagement.Api.Data;
+using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Entities;
 using UserManagement.Api.Exceptions;
@@ -31,24 +29,11 @@ namespace UserManagement.Api.Tests.Ocr;
 /// - apply the same image rules as the regular scan.
 /// </summary>
 [Collection(nameof(ApiIntegrationCollection))]
-public class OcrServicePreviewTests : IAsyncLifetime
+public class OcrServicePreviewTests : MongoTestBase
 {
-    private TestApiFactory _factory = null!;
-    private IServiceScope _scope = null!;
-    private ApplicationDbContext _db = null!;
-
-    public async Task InitializeAsync()
+    public override async Task InitializeAsync()
     {
-        _factory = new TestApiFactory();
-        await _factory.InitializeAsync();
-        _scope = _factory.Services.CreateScope();
-        _db = _scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    }
-
-    public async Task DisposeAsync()
-    {
-        _scope?.Dispose();
-        if (_factory is not null) await _factory.DisposeAsync();
+        await base.InitializeAsync();
     }
 
     // ---------- test doubles ----------
@@ -126,8 +111,13 @@ public class OcrServicePreviewTests : IAsyncLifetime
         bool enabled = true)
     {
         var ocrOptions = Options.Create(new OcrOptions { Enabled = enabled, MinConfidence = 0.6 });
+        var transactions = new MongoTransactionRunner(Client, NullLogger<MongoTransactionRunner>.Instance);
+
         return new OcrService(
-            _db,
+            Users,
+            Documents,
+            Scans,
+            transactions,
             ocrClient,
             cloudinary,
             new OcrNormalizer(ocrOptions, TimeProvider.System),
@@ -164,9 +154,6 @@ public class OcrServicePreviewTests : IAsyncLifetime
     [Fact]
     public async Task Preview_Works_Without_Any_User_In_The_Database()
     {
-        _db.Users.RemoveRange(_db.Users);
-        await _db.SaveChangesAsync();
-
         var cloudinary = new RecordingCloudinary();
         var ocrClient = new StubOcrClient();
         var sut = CreateService(cloudinary, ocrClient);
@@ -191,7 +178,7 @@ public class OcrServicePreviewTests : IAsyncLifetime
         var cloudinary = new RecordingCloudinary();
         var sut = CreateService(cloudinary, new StubOcrClient());
 
-        var before = await _db.OcrExtractionResults.CountAsync();
+        var before = await Scans.CountAsync();
 
         await sut.PreviewAsync(
             new OcrPreviewRequest
@@ -202,7 +189,7 @@ public class OcrServicePreviewTests : IAsyncLifetime
             },
             CancellationToken.None);
 
-        var after = await _db.OcrExtractionResults.CountAsync();
+        var after = await Scans.CountAsync();
         after.Should().Be(before, "a preview is not a scan: it must not be confirmable.");
     }
 

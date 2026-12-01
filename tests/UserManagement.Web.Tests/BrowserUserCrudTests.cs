@@ -1,9 +1,6 @@
 using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
-using UserManagement.Api.Data;
-using UserManagement.Api.Entities;
 using UserManagement.Web.Tests.Infrastructure;
 using Xunit;
 
@@ -52,17 +49,7 @@ public class BrowserUserCrudTests : IAsyncLifetime
     private async Task<Guid> SeedUserAsync(string fullName, string email, string phone)
     {
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var user = new User
-        {
-            FullName = fullName,
-            FullNameSearch = User.BuildFullNameSearch(fullName),
-            Email = email.ToLowerInvariant(),
-            PhoneNumber = phone,
-            CreatedAt = DateTime.UtcNow
-        };
-        db.Users.Add(user);
-        await db.SaveChangesAsync();
+        var user = await MongoTestData.SeedUserAsync(scope.ServiceProvider, fullName, email, phone);
         return user.Id;
     }
 
@@ -109,11 +96,10 @@ public class BrowserUserCrudTests : IAsyncLifetime
 
         // The user must really exist in the database.
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var saved = await db.Users.SingleOrDefaultAsync(u => u.Email == email);
+        var saved = await MongoTestData.FindUserByEmailAsync(scope.ServiceProvider, email);
         saved.Should().NotBeNull();
         saved!.FullName.Should().Be("Nguyễn Tạo Mới");
-        saved.DateOfBirth.Should().Be(new DateOnly(1995, 4, 20));
+        saved.DateOfBirth.Should().Be("1995-04-20");
     }
 
     [Fact]
@@ -201,9 +187,9 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await Assertions.Expect(_page.Locator("#toast-container .toast-success")).ToBeVisibleAsync();
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var saved = await db.Users.SingleAsync(u => u.Id == id);
-        saved.FullName.Should().Be("Tên Mới");
+        var saved = await MongoTestData.FindUserByIdAsync(scope.ServiceProvider, id);
+        saved.Should().NotBeNull();
+        saved!.FullName.Should().Be("Tên Mới");
         saved.Address.Should().Be("99 Nguyễn Huệ, TP.HCM");
     }
 
@@ -226,8 +212,8 @@ public class BrowserUserCrudTests : IAsyncLifetime
         // Nothing was deleted yet.
         using (var scope = _harness.ApiServices.CreateScope())
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            (await db.Users.AnyAsync(u => u.Id == id)).Should().BeTrue();
+            var saved = await MongoTestData.FindUserByIdAsync(scope.ServiceProvider, id);
+            saved.Should().NotBeNull();
         }
     }
 
@@ -245,8 +231,8 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await Assertions.Expect(modal).Not.ToHaveClassAsync(new System.Text.RegularExpressions.Regex("is-open"));
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        (await db.Users.AnyAsync(u => u.Id == id)).Should().BeTrue();
+        var saved = await MongoTestData.FindUserByIdAsync(scope.ServiceProvider, id);
+        saved.Should().NotBeNull();
     }
 
     [Fact]
@@ -267,9 +253,9 @@ public class BrowserUserCrudTests : IAsyncLifetime
 
         // Soft delete: the row still exists but is flagged as deleted.
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var deleted = await db.Users.IgnoreQueryFilters().SingleAsync(u => u.Id == id);
-        deleted.IsDeleted.Should().BeTrue();
+        var deleted = await MongoTestData.FindUserByIdAsync(scope.ServiceProvider, id);
+        deleted.Should().NotBeNull();
+        deleted!.IsDeleted.Should().BeTrue();
         deleted.DeletedAt.Should().NotBeNull();
     }
 
@@ -281,6 +267,10 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await GoToAsync($"/Users/Details/{id}");
         await _page.GetByRole(AriaRole.Link, new() { Name = "Xóa", Exact = true }).ClickAsync();
         await _page.Locator("#confirmDeleteModal [data-submit]").ClickAsync();
+
+        // The delete is an asynchronous request: the toast only appears once the API
+        // has confirmed the soft delete.
+        await Assertions.Expect(_page.Locator("#toast-container .toast-success")).ToBeVisibleAsync();
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
 
         await GoToAsync("/Users");

@@ -60,6 +60,16 @@ services/paddleocr/back.jpg
 services/paddleocr/front.jpg
 ocr-real.json
 
+# Bo anh chuan + ket qua do cua benchmark (du lieu ca nhan).
+services/paddleocr/testdata/
+services/paddleocr/bench-*.json
+services/paddleocr/accuracy-*.json
+services/paddleocr/acc-*.json
+services/paddleocr/det-sweep*.json
+services/paddleocr/tiny.jpg
+services/paddleocr/uvicorn*.err
+services/paddleocr/uvicorn*.log
+
 # ===== OCR UI verification (tools/OcrUiVerify) =====
 tools/OcrUiVerify/bin/
 tools/OcrUiVerify/obj/

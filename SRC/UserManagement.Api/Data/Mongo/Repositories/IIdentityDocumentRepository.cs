@@ -1,0 +1,50 @@
+using MongoDB.Driver;
+using UserManagement.Api.Entities;
+
+namespace UserManagement.Api.Data.Mongo.Repositories;
+
+/// <summary>
+/// Data-access contract for the <c>identityDocuments</c> collection.
+/// </summary>
+public interface IIdentityDocumentRepository
+{
+    /// <summary>Returns the documents of a user, ordered by document type.</summary>
+    Task<IReadOnlyList<IdentityDocument>> ListByUserAsync(Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the document when it exists AND belongs to the given user, otherwise null.
+    /// </summary>
+    Task<IdentityDocument?> GetByIdAsync(Guid documentId, Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Returns true when the user already has a document of that type.</summary>
+    Task<bool> ExistsForTypeAsync(Guid userId, DocumentType documentType, Guid? excludeDocumentId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns true when the (type, number) pair is already registered by another document.
+    /// </summary>
+    Task<bool> ExistsForNumberAsync(DocumentType documentType, string documentNumber, Guid? excludeDocumentId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Inserts a new document.</summary>
+    Task InsertAsync(IdentityDocument document, IClientSessionHandle? session = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Replaces the mutable fields of an existing document.</summary>
+    Task UpdateAsync(IdentityDocument document, IClientSessionHandle? session = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes a document that belongs to the given user.</summary>
+    Task<bool> DeleteAsync(Guid documentId, Guid userId, IClientSessionHandle? session = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes every document of the given user.</summary>
+    Task DeleteByUserAsync(Guid userId, IClientSessionHandle? session = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Counts the documents of a user.</summary>
+    Task<long> CountByUserAsync(Guid userId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Counts the documents of several users at once. Used by the user list, which needs
+    /// the document count of every row of the current page without issuing one query per
+    /// row (the EF Core version did it with a single JOIN + GROUP BY).
+    /// </summary>
+    Task<IReadOnlyDictionary<Guid, long>> CountByUsersAsync(
+        IReadOnlyCollection<Guid> userIds,
+        CancellationToken cancellationToken = default);
+}

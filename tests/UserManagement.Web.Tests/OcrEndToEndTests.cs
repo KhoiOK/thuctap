@@ -3,12 +3,10 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.PixelFormats;
-using UserManagement.Api.Data;
 using UserManagement.Api.Entities;
 using UserManagement.Web.Tests.Infrastructure;
 using Xunit;
@@ -113,12 +111,10 @@ public class OcrEndToEndTests : IAsyncLifetime
         // ---- the temporary images live in the tmp folder ----
         using (var scope = _harness.ApiServices.CreateScope())
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var record = await db.OcrExtractionResults
-                .AsNoTracking()
-                .FirstAsync(r => r.ScanId == scanId);
+            var record = await MongoTestData.FindScanByScanIdAsync(scope.ServiceProvider, scanId);
 
-            record.Status.Should().Be(OcrScanStatus.Completed);
+            record.Should().NotBeNull();
+            record!.Status.Should().Be((int)OcrScanStatus.Completed);
             record.FrontImagePublicId.Should().NotBeNullOrEmpty();
             record.FrontImagePublicId.Should().Contain("tmp/");
             record.BackImagePublicId.Should().NotBeNullOrEmpty();
@@ -147,16 +143,17 @@ public class OcrEndToEndTests : IAsyncLifetime
         // ---- the document must point at the permanent folder now ----
         using (var scope = _harness.ApiServices.CreateScope())
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var doc = await MongoTestData.FindDocumentByNumberAsync(scope.ServiceProvider, DocumentType.CCCD, "079095001234");
 
-            var doc = await db.IdentityDocuments.AsNoTracking().FirstAsync(d => d.Id == documentId);
-            doc.FrontImagePublicId.Should().Contain($"identity-documents/{userId:D}/");
+            doc.Should().NotBeNull();
+            doc!.FrontImagePublicId.Should().Contain($"identity-documents/{userId:D}/");
             doc.FrontImagePublicId.Should().NotContain("tmp/");
             doc.BackImagePublicId.Should().Contain($"identity-documents/{userId:D}/");
 
             // The scan must be marked as confirmed.
-            var scanRecord = await db.OcrExtractionResults.AsNoTracking().FirstAsync(r => r.ScanId == scanId);
-            scanRecord.Status.Should().Be(OcrScanStatus.Confirmed);
+            var scanRecord = await MongoTestData.FindScanByScanIdAsync(scope.ServiceProvider, scanId);
+            scanRecord.Should().NotBeNull();
+            scanRecord!.Status.Should().Be((int)OcrScanStatus.Confirmed);
             scanRecord.DocumentId.Should().Be(documentId);
             scanRecord.ExpiresAt.Should().BeNull();
         }

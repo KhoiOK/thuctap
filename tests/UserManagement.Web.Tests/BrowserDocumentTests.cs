@@ -1,8 +1,6 @@
 using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
-using UserManagement.Api.Data;
 using UserManagement.Api.Entities;
 using UserManagement.Api.FileStorage;
 using UserManagement.Web.Tests.Infrastructure;
@@ -54,17 +52,7 @@ public class BrowserDocumentTests : IAsyncLifetime
     private async Task<Guid> SeedUserAsync(string fullName, string email, string phone)
     {
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var user = new User
-        {
-            FullName = fullName,
-            FullNameSearch = User.BuildFullNameSearch(fullName),
-            Email = email.ToLowerInvariant(),
-            PhoneNumber = phone,
-            CreatedAt = DateTime.UtcNow
-        };
-        db.Users.Add(user);
-        await db.SaveChangesAsync();
+        var user = await MongoTestData.SeedUserAsync(scope.ServiceProvider, fullName, email, phone);
         return user.Id;
     }
 
@@ -76,18 +64,15 @@ public class BrowserDocumentTests : IAsyncLifetime
         var front = await storage.UploadAsync("test", "front", img, "image/jpeg", CancellationToken.None);
         var back = await storage.UploadAsync("test", "back", new MemoryStream(new byte[] { 5, 6, 7, 8 }), "image/jpeg", CancellationToken.None);
 
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var doc = new IdentityDocument
-        {
-            UserId = userId,
-            DocumentType = type,
-            DocumentNumber = number,
-            FrontImagePublicId = front.PublicId,
-            BackImagePublicId = type == DocumentType.Passport ? null : back.PublicId
-        };
-        db.IdentityDocuments.Add(doc);
-        await db.SaveChangesAsync();
-        return doc.Id;
+        var document = await MongoTestData.SeedDocumentAsync(
+            scope.ServiceProvider,
+            userId,
+            type,
+            number,
+            front.PublicId,
+            type == DocumentType.Passport ? null : back.PublicId);
+
+        return document.Id;
     }
 
     private string NewImage(string name)
@@ -132,8 +117,8 @@ public class BrowserDocumentTests : IAsyncLifetime
         await Assertions.Expect(_page.GetByText(number)).ToBeVisibleAsync();
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var saved = await db.IdentityDocuments.SingleOrDefaultAsync(d => d.UserId == userId && d.DocumentNumber == number);
+        var documents = await MongoTestData.FindDocumentsByUserAsync(scope.ServiceProvider, userId);
+        var saved = documents.FirstOrDefault(d => d.DocumentNumber == number);
         saved.Should().NotBeNull();
         saved!.FrontImagePublicId.Should().NotBeNullOrEmpty();
 
@@ -282,8 +267,8 @@ public class BrowserDocumentTests : IAsyncLifetime
         await Assertions.Expect(_page.GetByText("Chưa có giấy tờ tùy thân")).ToBeVisibleAsync();
 
         using var scope = _harness.ApiServices.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        (await db.IdentityDocuments.CountAsync(d => d.UserId == userId)).Should().Be(0);
+        var documents = await MongoTestData.FindDocumentsByUserAsync(scope.ServiceProvider, userId);
+        documents.Should().BeEmpty();
     }
 
     // ---------- helper ----------
