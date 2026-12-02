@@ -1,18 +1,15 @@
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.PixelFormats;
 using UserManagement.Api.FileStorage;
+using UserManagement.Api.Tests.Infrastructure;
 using Xunit;
 
 namespace UserManagement.Api.Tests.FileStorage;
 
 /// <summary>
-/// Unit tests for <see cref="ImageValidator"/>. Uses ImageSharp itself to generate the
-/// test images so the magic bytes and dimensions are guaranteed correct.
+/// Unit tests for <see cref="ImageValidator"/>. Uses <see cref="TestImageFactory"/> to
+/// generate the test images so the magic bytes and dimensions are guaranteed correct.
 /// </summary>
 public class ImageValidatorTests
 {
@@ -27,27 +24,11 @@ public class ImageValidatorTests
         return new ImageValidator(opts, NullLogger<ImageValidator>.Instance);
     }
 
-    private static byte[] CreateJpeg(int width, int height)
-    {
-        using var image = new Image<Rgba32>(width, height, new Rgba32(255, 0, 0));
-        using var ms = new MemoryStream();
-        image.Save(ms, new JpegEncoder { Quality = 80 });
-        return ms.ToArray();
-    }
-
-    private static byte[] CreatePng(int width, int height)
-    {
-        using var image = new Image<Rgba32>(width, height, new Rgba32(0, 0, 255));
-        using var ms = new MemoryStream();
-        image.Save(ms, new PngEncoder());
-        return ms.ToArray();
-    }
-
     [Fact]
     public async Task Valid_Jpeg_Passes()
     {
         var validator = CreateValidator();
-        using var ms = new MemoryStream(CreateJpeg(640, 480));
+        using var ms = new MemoryStream(TestImageFactory.CreateJpeg(640, 480));
         var result = await validator.ValidateAsync(ms, "image/jpeg", CancellationToken.None);
         if (!result.IsValid)
         {
@@ -63,7 +44,7 @@ public class ImageValidatorTests
     public async Task Valid_Png_Passes()
     {
         var validator = CreateValidator();
-        using var ms = new MemoryStream(CreatePng(100, 100));
+        using var ms = new MemoryStream(TestImageFactory.CreatePng(100, 100));
         var result = await validator.ValidateAsync(ms, "image/png", CancellationToken.None);
         result.IsValid.Should().BeTrue();
         result.ContentType.Should().Be("image/png");
@@ -73,7 +54,7 @@ public class ImageValidatorTests
     public async Task Oversize_File_Fails_With_413()
     {
         var validator = CreateValidator(maxBytes: 1000);
-        using var ms = new MemoryStream(CreateJpeg(640, 480));
+        using var ms = new MemoryStream(TestImageFactory.CreateJpeg(640, 480));
         var result = await validator.ValidateAsync(ms, "image/jpeg", CancellationToken.None);
         result.IsValid.Should().BeFalse();
         result.StatusCode.Should().Be(413);
@@ -94,7 +75,7 @@ public class ImageValidatorTests
     public async Task Truncated_Jpeg_Fails()
     {
         var validator = CreateValidator();
-        var fullBytes = CreateJpeg(640, 480);
+        var fullBytes = TestImageFactory.CreateJpeg(640, 480);
         // Take only first 100 bytes - well before EOI marker.
         using var ms = new MemoryStream(fullBytes[..100]);
         var result = await validator.ValidateAsync(ms, "image/jpeg", CancellationToken.None);
@@ -102,10 +83,23 @@ public class ImageValidatorTests
     }
 
     [Fact]
+    public async Task Truncated_Png_Fails()
+    {
+        // A PNG whose IDAT stream was cut short. SkiaSharp decodes the rows it got, so
+        // the validator has to check for the IEND chunk explicitly.
+        var validator = CreateValidator();
+        var fullBytes = TestImageFactory.CreatePng(200, 200);
+        using var ms = new MemoryStream(fullBytes[..(fullBytes.Length / 2)]);
+        var result = await validator.ValidateAsync(ms, "image/png", CancellationToken.None);
+        result.IsValid.Should().BeFalse();
+        result.StatusCode.Should().Be(415);
+    }
+
+    [Fact]
     public async Task Image_Exceeding_Max_Pixels_Fails_With_400()
     {
         var validator = CreateValidator(maxPixels: 1000);
-        using var ms = new MemoryStream(CreateJpeg(1200, 900));
+        using var ms = new MemoryStream(TestImageFactory.CreateJpeg(1200, 900));
         var result = await validator.ValidateAsync(ms, "image/jpeg", CancellationToken.None);
         result.IsValid.Should().BeFalse();
         result.StatusCode.Should().Be(400);
@@ -116,7 +110,7 @@ public class ImageValidatorTests
     public async Task Stream_Position_Is_Rewound_After_Validation()
     {
         var validator = CreateValidator();
-        using var ms = new MemoryStream(CreateJpeg(640, 480));
+        using var ms = new MemoryStream(TestImageFactory.CreateJpeg(640, 480));
         await validator.ValidateAsync(ms, "image/jpeg", CancellationToken.None);
         ms.Position.Should().Be(0, "caller may want to re-read the stream after validation");
     }

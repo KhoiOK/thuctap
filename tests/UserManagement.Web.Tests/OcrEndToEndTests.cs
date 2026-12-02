@@ -4,9 +4,6 @@ using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.PixelFormats;
 using UserManagement.Api.Entities;
 using UserManagement.Web.Tests.Infrastructure;
 using Xunit;
@@ -39,12 +36,7 @@ public class OcrEndToEndTests : IAsyncLifetime
 
     /// <summary>Generates a valid JPEG for the upload.</summary>
     private static byte[] CreateJpeg(int width = 640, int height = 480)
-    {
-        using var image = new Image<Rgba32>(width, height, new Rgba32(200, 30, 30));
-        using var ms = new MemoryStream();
-        image.Save(ms, new JpegEncoder { Quality = 80 });
-        return ms.ToArray();
-    }
+        => TestImages.CreateJpeg(width, height);
 
     private async Task<Guid> CreateUserAsync(string fullName, string email, string phone)
     {

@@ -2,15 +2,12 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.PixelFormats;
+using UserManagement.Api.Tests.Infrastructure;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Entities;
 using UserManagement.Api.Exceptions;
 using UserManagement.Api.FileStorage;
 using UserManagement.Api.Services;
-using UserManagement.Api.Tests.Infrastructure;
 using UserManagement.Api.Validators;
 using Xunit;
 using ApiIntegrationCollection = UserManagement.Api.Tests.Controllers.ApiIntegrationCollection;
@@ -111,12 +108,7 @@ public class IdentityDocumentServiceCleanupTests : MongoTestBase
     }
 
     private static byte[] CreateJpeg(int width = 640, int height = 480)
-    {
-        using var image = new Image<Rgba32>(width, height, new Rgba32(255, 0, 0));
-        using var ms = new MemoryStream();
-        image.Save(ms, new JpegEncoder { Quality = 80 });
-        return ms.ToArray();
-    }
+        => TestImageFactory.CreateJpeg(width, height, 255, 0, 0);
 
     private static FormFile CreateFormFile(string name, byte[] bytes, string contentType = "image/jpeg")
         => new(new MemoryStream(bytes), 0, bytes.Length, name, name + ".jpg")

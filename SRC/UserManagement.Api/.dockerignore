@@ -1,0 +1,29 @@
+# The build context of the API and the Web images.
+#
+# Without this file the whole working directory is uploaded to the Docker daemon,
+# including the Windows build output (bin/, obj/). That is slow, it leaks the
+# developer machine's binaries into the image, and - the important part - a stale
+# obj/ can make the SDK restore a package graph that does not match the csproj.
+# A clean context also makes the layer cache work as intended.
+
+**/bin/
+**/obj/
+**/.vs/
+**/.vscode/
+**/.idea/
+**/*.user
+**/*.suo
+**/*.userprefs
+
+# Test results and coverage.
+**/TestResults/
+**/coverage*.xml
+**/coverage*.json
+**/*.trx
+**/*.coverage
+
+# Local secrets - never belong in an image.
+**/appsettings.*.local.json
+**/secrets.json
+**/.env
+**/.env.*

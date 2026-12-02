@@ -10,8 +10,30 @@
     <PackageReference Include="FluentValidation.AspNetCore" Version="11.3.0" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.0" />
     <PackageReference Include="MongoDB.Driver" Version="3.14.1" />
-    <PackageReference Include="SixLabors.ImageSharp" Version="3.2.0" />
+    <PackageReference Include="SkiaSharp" Version="4.158.0" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.9.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The native Skia binaries. "NoDependencies" is the one used by the Linux Docker
+      image: it links against the codecs that are already in the aspnet base image, so
+      the image does not need extra apt packages (libfontconfig, libfreetype, ...).
+      The Win32 variant is what the developer machines and the test suite use, so it is
+      restored only on Windows. Without that condition the Linux container would also
+      ship the Windows binaries - and their ~100 MB PDB files - for nothing.
+    -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.158.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="4.158.0"
+                      Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      SkiaSharp pulls the macOS natives in transitively. They are useless on both the
+      Linux container and the Windows developer machines, so they are dropped.
+    -->
+    <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="4.158.0" ExcludeAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
@@ -22,5 +44,21 @@
     -->
     <Content Update="appsettings.*.local.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!--
+    The Skia native binaries ship a PDB for every Windows RID. A debugger is the
+    only consumer of those files and they more than double the size of the
+    published output, so they are removed from the publish.
+
+    This has to happen in a target: an ItemGroup outside a target is evaluated
+    when the project is evaluated, and the item metadata does not exist yet
+    (MSB4190).
+  -->
+  <Target Name="RemoveNativeSymbolFiles" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.RuntimeIdentifier)' != '' And '%(ResolvedFileToPublish.Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

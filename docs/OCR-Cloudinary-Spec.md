@@ -527,7 +527,7 @@ Dùng API `delete_resources` với `invalidate: true` để xóa cả CDN cache:
 | Ghi ảnh | `IFileStorage.SaveAsync` → ổ đĩa | `ICloudinaryStorage.UploadAsync` → Cloudinary |
 | Đọc ảnh | Mở `FileStream` | Trả URL có chữ ký, hoặc redirect 302 |
 | Xóa | `File.Delete` | `delete_resources` |
-| Validation | ImageSharp probe magic bytes | Giữ nguyên ImageSharp probe + thêm check Cloudinary |
+| Validation | ImageSharp probe magic bytes | Giữ nguyên probe magic bytes (SkiaSharp) + thêm check Cloudinary |
 | ETag | SHA-1 của size+ticks+path | SHA-1 của `public_id` + `version` |
 | Backup | DB + thư mục file đồng bộ | Chỉ DB (ảnh đã ở dịch vụ cloud) |
 

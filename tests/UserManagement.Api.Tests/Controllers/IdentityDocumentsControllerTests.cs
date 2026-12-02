@@ -5,14 +5,10 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using FluentAssertions;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.PixelFormats;
+using UserManagement.Api.Tests.Infrastructure;
 using UserManagement.Api.DTOs.Users;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Entities;
-using UserManagement.Api.Tests.Infrastructure;
 using Xunit;
 
 namespace UserManagement.Api.Tests.Controllers;
@@ -119,22 +115,9 @@ public class IdentityDocumentsControllerTests : IAsyncLifetime
 
     /// <summary>Generates a valid 640x480 JPEG/PNG of solid color.</summary>
     private static byte[] CreateImageBytes(int width, int height, bool jpeg)
-    {
-        // Rgba32 has an indexer that supports per-pixel writes; for a solid fill we just
-        // allocate the image (default is transparent) and fill a corner pixel.
-        using var image = new Image<Rgba32>(width, height, new Rgba32(255, 0, 0));
-
-        using var ms = new MemoryStream();
-        if (jpeg)
-        {
-            image.Save(ms, new JpegEncoder { Quality = 80 });
-        }
-        else
-        {
-            image.Save(ms, new PngEncoder());
-        }
-        return ms.ToArray();
-    }
+        => jpeg
+            ? TestImageFactory.CreateJpeg(width, height, 255, 0, 0)
+            : TestImageFactory.CreatePng(width, height, 255, 0, 0);
 
     // ============== API-07 create ==============
 

@@ -241,6 +241,12 @@ supplied, so the Release build is currently blocked by the ImageSharp license ch
 local NuGet cache and resolves the advisories), supply `SixLaborsLicenseKey` from configuration
 in Release, and add a dependency audit step to CI.
 
+**Resolution (Phase 1):** `ImageSharp` was removed entirely and replaced by **`SkiaSharp`
+4.158.0** (MIT, zero advisories). There is no ImageSharp version that is simultaneously
+CVE-free and license-free — 3.2.0+ enforces the license at `Release` build time and breaks
+`dotnet publish` in the container. See `docs/PHASE-1-SECURITY.md` §9.1 for the migration and
+the codec-behaviour comparison that justified SkiaSharp over StbImageSharp.
+
 **Acceptance:** `dotnet list package --vulnerable --include-transitive` reports no known
 vulnerable package; the Release build succeeds with the license configured.
 

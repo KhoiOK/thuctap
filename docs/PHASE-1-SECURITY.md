@@ -234,14 +234,61 @@ Design notes:
 
 | Package | Before | After | Advisories closed |
 |---|---|---|---|
-| `SixLabors.ImageSharp` (API) | 3.1.12 | **3.2.0** | GHSA-j3p4-wp97-rph4, GHSA-j9gm-c75j-xc9q, GHSA-jjfr-hcj7-qf5w, GHSA-v76p-62qx-wwq2, GHSA-gwg2-r3hj-4w44, GHSA-wmxv-xphr-5c9g |
+| `SixLabors.ImageSharp` (API) | 3.1.12 | **removed** → `SkiaSharp` 4.158.0 | GHSA-j3p4-wp97-rph4, GHSA-j9gm-c75j-xc9q, GHSA-jjfr-hcj7-qf5w, GHSA-v76p-62qx-wwq2, GHSA-gwg2-r3hj-4w44, GHSA-wmxv-xphr-5c9g |
 | `System.Security.Cryptography.Pkcs` (migrator) | 9.0.4 (transitive) | **11.0.0** | GHSA-846f-f764-76mx, GHSA-2fmv-rv2c-59x7 |
 
 `dotnet build` now reports **zero** NuGet advisories.
 
 `ImageSharp` is the decoder on the untrusted-input path (every uploaded CCCD), so this was the
-highest-value upgrade in the phase. The 3.2.0 line also requires a license key for Release
-builds — see §12.
+highest-value upgrade in the phase.
+
+### 9.1 Why ImageSharp was replaced rather than licensed
+
+The first attempt was `ImageSharp` 3.2.0. That version closes the advisories, but it also
+introduced **build-time license enforcement**: the `SixLabors_ValidateLicense` MSBuild target
+fails any `Release` build of a project that references the package directly, unless a
+`SixLaborsLicenseKey` / `sixlabors.lic` is supplied. Debug builds only warn.
+
+That broke the container build:
+
+```
+SixLabors.ImageSharp.targets(35,5): error : No Six Labors license found.
+  Set $(SixLaborsLicenseKey), set $(SixLaborsLicenseFile), or add a 'sixlabors.lic' file ...
+RUN dotnet publish -c Release -o /app/publish
+```
+
+The constraint is total — there is **no** version of ImageSharp that is both CVE-free and
+license-free:
+
+| Version | Advisories | License enforced at Release build |
+|---|---|---|
+| 2.1.13 | 5 | no |
+| 3.1.5 – 3.1.11 | 12 – 16 | no |
+| 3.1.12 | 6 | no |
+| 3.2.0, 3.2.1, 4.0.0 – 4.1.4 | **0** | **yes** |
+
+The project was therefore moved to **SkiaSharp 4.158.0** (MIT, no known advisories, from
+Microsoft). SkiaSharp was chosen over the other permissive codec (StbImageSharp, MIT) after
+measuring both against the exact malformed inputs the validator has to reject:
+
+| Input | ImageSharp | SkiaSharp | StbImageSharp |
+|---|---|---|---|
+| bogus / empty / 1 byte | reject | reject | reject |
+| truncated JPEG (100 B) | reject | **reject** | ⚠️ **accept** |
+| truncated PNG (half) | reject | ⚠️ accept | reject |
+| truncated JPEG (half, 90 %) | accept | accept | accept |
+
+`StbImageSharp` only parses the header, so it accepts a file whose pixel data is missing — that
+is unacceptable on the untrusted-input path. `SkiaSharp` matches ImageSharp on the JPEG case.
+
+The one behavioural gap — SkiaSharp decodes a PNG whose IDAT stream was cut short — is closed
+explicitly in `ImageValidator.HasPngEndChunk`: the PNG `IEND` chunk marks the end of the file,
+so its absence means the file is truncated. A regression test
+(`ImageValidatorTests.Truncated_Png_Fails`) locks this behaviour in.
+
+The native binaries ship with the package: `SkiaSharp.NativeAssets.Linux.NoDependencies` for
+the container (it needs no extra apt packages) and `SkiaSharp.NativeAssets.Win32` for the
+developer machines and the test suite.
 
 ---
 
@@ -313,7 +360,6 @@ failed request occurs.
 | Item | Phase | Note |
 |---|---|---|
 | `AllowedHosts` should be tightened to the real production host names | 8 | needs the deployment host names |
-| `SixLaborsLicenseKey` must be supplied for the Release build | 8 | the 3.2.0 line enforces it |
 | The `OwnResource` policy should also be exercised by a `User`-role browser session | 7 | the API-level test covers the logic; the browser path is not covered yet |
 | The bootstrap admin should be forced to change the password on first login | 9 | the account model has no `MustChangePassword` flag yet |
 | Audit log of the security events (login, lockout, 401/403) | 8 | the API logs them, but there is no durable audit trail |
@@ -329,7 +375,7 @@ SRC/UserManagement.Api/Controllers/AppControllerBase.cs   # NEW
 SRC/UserManagement.Api/Middleware/AuthorizationFailureHandler.cs  # NEW
 SRC/UserManagement.Api/Data/Mongo/MongoDbContext.cs       # accounts + refreshTokens mappings
 SRC/UserManagement.Api/Program.cs                        # auth, rate limit, CORS, bootstrap
-SRC/UserManagement.Api/UserManagement.Api.csproj          # ImageSharp 3.2.0
+SRC/UserManagement.Api/UserManagement.Api.csproj          # SkiaSharp 4.158.0
 SRC/UserManagement.Api/appsettings.json                  # Auth, RateLimiting sections
 SRC/UserManagement.Web/Controllers/AccountController.cs  # NEW
 SRC/UserManagement.Web/Controllers/DocumentsController.cs # [Authorize]

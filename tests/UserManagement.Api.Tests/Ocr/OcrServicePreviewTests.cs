@@ -2,9 +2,7 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.PixelFormats;
+using UserManagement.Api.Tests.Infrastructure;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.DTOs.Users.IdentityDocuments;
 using UserManagement.Api.Entities;
@@ -12,7 +10,6 @@ using UserManagement.Api.Exceptions;
 using UserManagement.Api.FileStorage;
 using UserManagement.Api.Ocr;
 using UserManagement.Api.Services;
-using UserManagement.Api.Tests.Infrastructure;
 using Xunit;
 using ApiIntegrationCollection = UserManagement.Api.Tests.Controllers.ApiIntegrationCollection;
 
@@ -138,10 +135,7 @@ public class OcrServicePreviewTests : MongoTestBase
     /// <summary>Creates a small but valid PNG so the image validator accepts it.</summary>
     private static FormFile CreateImageFile(string name = "front.png", int width = 100, int height = 100)
     {
-        using var image = new Image<Rgba32>(width, height, new Rgba32(0, 0, 255));
-        using var ms = new MemoryStream();
-        image.Save(ms, new PngEncoder());
-        var bytes = ms.ToArray();
+        var bytes = TestImageFactory.CreatePng(width, height, 0, 0, 255);
         return new FormFile(new MemoryStream(bytes), 0, bytes.Length, "image", name)
         {
             Headers = new HeaderDictionary(),
