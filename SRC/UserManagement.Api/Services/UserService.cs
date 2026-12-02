@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.RegularExpressions;
 using MongoDB.Driver;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.Data.Mongo.Repositories;
@@ -451,7 +450,7 @@ public class UserService : IUserService
                 "The record is in an intermediate state: isDeleted={IsDeleted}, documents quarantined={Quarantined}. " +
                 "Restore them by hand: set isDeleted=false on the user and move the documents of user {UserId} " +
                 "out of the '{Collection}' collection.",
-                userId, userMarked, documentsQuarantined,
+                userId, userMarked, documentsQuarantined, userId,
                 MongoDbContext.DeletedIdentityDocumentsCollection);
         }
     }

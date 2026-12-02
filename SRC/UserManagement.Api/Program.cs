@@ -9,6 +9,7 @@ using UserManagement.Api.Auth;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.FileStorage;
+using UserManagement.Api.Http;
 using UserManagement.Api.Middleware;
 using UserManagement.Api.Ocr;
 using UserManagement.Api.Services;
@@ -109,6 +110,25 @@ builder.Services.AddCors(options =>
 builder.Services.Configure<FileStorageOptions>(builder.Configuration.GetSection("FileStorage"));
 builder.Services.AddSingleton<IFileStorage, LocalFileStorage>();
 
+// ---------------------------------------------------------------------------
+// The outbound HTTP resilience (Phase 4).
+//
+// Every call to an external service that is NOT idempotent goes through
+// `HttpClientFactory`, so the handler pool is managed and the DNS is refreshed.
+// On top of that the `TransientHttpRetryHandler` retries the requests that
+// failed for a transient reason (a timeout, a 429, a 502/503/504) with an
+// exponential backoff.
+//
+// The safety rule: a retry only happens for an idempotent request (GET, HEAD,
+// PUT, DELETE) or for a POST that carries an `Idempotency-Key`. The OCR scan
+// is a POST that costs several seconds of CPU, so it is NEVER retried
+// automatically - a repeated scan would double the load on the very service
+// that is the bottleneck.
+// ---------------------------------------------------------------------------
+builder.Services.Configure<HttpResilienceOptions>(builder.Configuration.GetSection(HttpResilienceOptions.SectionName));
+builder.Services.AddTransient<TransientHttpRetryHandler>();
+builder.Services.AddTransient<CorrelationIdPropagationHandler>();
+
 // Cloudinary storage - replaces the local file storage for identity document images.
 builder.Services.Configure<CloudinaryOptions>(builder.Configuration.GetSection(CloudinaryOptions.SectionName));
 builder.Services.AddHttpClient<ICloudinaryStorage, CloudinaryStorage>((sp, client) =>
@@ -116,7 +136,14 @@ builder.Services.AddHttpClient<ICloudinaryStorage, CloudinaryStorage>((sp, clien
     var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<CloudinaryOptions>>().Value;
     client.Timeout = options.Timeout;
     client.BaseAddress = new Uri("https://api.cloudinary.com");
-});
+})
+// The upload and the delete are NOT idempotent - a retried upload would create
+// a second asset, a retried delete would delete a newer version. The handler
+// only retries them when the caller supplies an idempotency key.
+.AddHttpMessageHandler<TransientHttpRetryHandler>()
+// The correlation id of the current request is forwarded, so the trace of the
+// API call and the trace of the Cloudinary call can be joined.
+.AddHttpMessageHandler<CorrelationIdPropagationHandler>();
 
 // OCR options + PaddleOCR HTTP client.
 builder.Services.Configure<OcrOptions>(builder.Configuration.GetSection(OcrOptions.SectionName));
@@ -124,7 +151,13 @@ builder.Services.AddHttpClient<IPaddleOcrClient, PaddleOcrClient>((sp, client) =
 {
     var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OcrOptions>>().Value;
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds <= 0 ? 30 : options.TimeoutSeconds);
-});
+})
+// The OCR scan is a POST that occupies a CPU-bound worker for seconds: it is
+// never retried automatically.
+.AddHttpMessageHandler<TransientHttpRetryHandler>()
+// The correlation id of the current request is forwarded, so the trace of the
+// API call and the trace of the OCR service call can be joined.
+.AddHttpMessageHandler<CorrelationIdPropagationHandler>();
 
 // ---------------------------------------------------------------------------
 // MongoDB
@@ -176,6 +209,12 @@ builder.Services.AddScoped<IDeletedIdentityDocumentRepository, DeletedIdentityDo
 // scoped because it reads the claims of the request that is being handled.
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentActorAccessor, CurrentActorAccessor>();
+
+// Phase 4 - the idempotency records. The repository is stateless, so a single
+// instance is enough.
+builder.Services.Configure<IdempotencyOptions>(builder.Configuration.GetSection(IdempotencyOptions.SectionName));
+builder.Services.AddScoped<IIdempotencyRepository, IdempotencyRepository>();
+builder.Services.AddScoped<IIdempotencyService, IdempotencyService>();
 
 // Domain services
 builder.Services.AddSingleton(TimeProvider.System);
@@ -390,6 +429,13 @@ if (app.Environment.IsDevelopment())
         c.RoutePrefix = "swagger";
     });
 }
+
+// The correlation id middleware is the OUTERMOST one: it must run before the
+// exception handler so that the `traceId` of the ProblemDetails body and the
+// correlation id of the log lines are the same value, and before everything
+// else so that every request - even one that is rejected by the rate limiter
+// or by the CORS policy - carries a traceable id.
+app.UseMiddleware<CorrelationIdMiddleware>();
 
 app.UseExceptionHandler();
 app.UseHttpsRedirection();

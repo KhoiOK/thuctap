@@ -132,6 +132,21 @@ public class ImageValidator
 
             var (contentType, canonicalFormat) = format.Value;
 
+            // ---- the dimensions are probed from the HEADER, before the decode ----
+            //
+            // The decode is the expensive step, and it is also the dangerous one: a
+            // small file can declare a huge size in its header and make the decoder
+            // allocate gigabytes ("a decompression bomb"). Reading the dimensions
+            // from the header first rejects such a file without ever decoding it.
+            var probed = ProbeDimensions(bytes, canonicalFormat);
+            if (probed is not null
+                && (probed.Value.Width > _maxPixelSize || probed.Value.Height > _maxPixelSize))
+            {
+                return ImageValidationResult.Invalid(
+                    $"Kích thước ảnh vượt quá giới hạn ({_maxPixelSize}x{_maxPixelSize} pixel).",
+                    400);
+            }
+
             // Full decode: this is what rejects a truncated / corrupt file. A header-only
             // probe would accept a file whose pixel data is missing.
             using var bitmap = SKBitmap.Decode(bytes);
@@ -176,6 +191,146 @@ public class ImageValidator
                 stream.Position = 0;
             }
         }
+    }
+
+    /// <summary>
+    /// Reads the dimensions of the image from its HEADER, without decoding the
+    /// pixel data.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For a PNG the dimensions are in the IHDR chunk (bytes 16-23), which is
+    /// always the first chunk of the file.
+    /// </para>
+    /// <para>
+    /// For a JPEG the dimensions live in a SOF marker, which is NOT at a fixed
+    /// offset: the file is walked segment by segment until the marker is found.
+    /// Only the segments BEFORE the SOS marker are scanned, so the scan is
+    /// bounded by the size of the header.
+    /// </para>
+    /// <para>
+    /// Returns <c>null</c> when the dimensions cannot be read - the caller then
+    /// falls back to the dimensions of the decoded bitmap. The method never
+    /// throws: a malformed header is not an error here, the decode decides.
+    /// </para>
+    /// </remarks>
+    private static (int Width, int Height)? ProbeDimensions(byte[] bytes, string format)
+    {
+        try
+        {
+            return format switch
+            {
+                "png" => ProbePngDimensions(bytes),
+                "jpg" => ProbeJpegDimensions(bytes),
+                _ => null
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads the width and the height out of the IHDR chunk of a PNG. The IHDR is
+    /// always the first chunk: 8 bytes of signature, 4 bytes of length, 4 bytes
+    /// of type, then the width and the height as two big-endian 32-bit values.
+    /// </summary>
+    private static (int Width, int Height)? ProbePngDimensions(byte[] bytes)
+    {
+        // 8 (signature) + 4 (length) + 4 (type) + 8 (dimensions) = 24.
+        if (bytes.Length < 24)
+        {
+            return null;
+        }
+
+        var width = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+        var height = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+
+        return (width, height);
+    }
+
+    /// <summary>
+    /// Walks the segments of a JPEG until it finds the SOF marker that carries
+    /// the dimensions.
+    /// </summary>
+    /// <remarks>
+    /// The markers that hold the frame header are SOF0-SOF15, except the four
+    /// that are not frame headers (DHT = 0xC4, JPG = 0xC8 and DAC = 0xCC).
+    /// </remarks>
+    private static (int Width, int Height)? ProbeJpegDimensions(byte[] bytes)
+    {
+        var index = 2; // the SOI marker was already checked
+
+        while (index + 3 < bytes.Length)
+        {
+            if (bytes[index] != 0xFF)
+            {
+                index++;
+                continue;
+            }
+
+            var marker = bytes[index + 1];
+
+            // The stand-alone markers have no length field.
+            if (marker is 0xD8 or 0xD9 or 0x01 || (marker >= 0xD0 && marker <= 0xD7))
+            {
+                index += 2;
+                continue;
+            }
+
+            // The start of the scan: the frame headers are all before it.
+            if (marker == 0xDA)
+            {
+                return null;
+            }
+
+            if (index + 3 >= bytes.Length)
+            {
+                return null;
+            }
+
+            var segmentLength = (bytes[index + 2] << 8) | bytes[index + 3];
+
+            var isFrameHeader = marker >= 0xC0 && marker <= 0xCF
+                && marker != 0xC4
+                && marker != 0xC8
+                && marker != 0xCC;
+
+            if (isFrameHeader)
+            {
+                // The segment holds: length (2), precision (1), height (2),
+                // width (2) and the number of components (1).
+                if (index + 9 >= bytes.Length)
+                {
+                    return null;
+                }
+
+                var height = (bytes[index + 5] << 8) | bytes[index + 6];
+                var width = (bytes[index + 7] << 8) | bytes[index + 8];
+
+                if (width <= 0 || height <= 0)
+                {
+                    return null;
+                }
+
+                return (width, height);
+            }
+
+            if (segmentLength < 2)
+            {
+                return null;
+            }
+
+            index += 2 + segmentLength;
+        }
+
+        return null;
     }
 
     /// <summary>

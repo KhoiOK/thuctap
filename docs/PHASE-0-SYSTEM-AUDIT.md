@@ -546,6 +546,21 @@ means N concurrent image views hold N × 5 MB.
 **Proposed fix (Phase 6):** use `ResponseHeadersRead` so the body is streamed rather than
 buffered.
 
+**Resolution (Phase 4):** ✅ **Closed.** `DownloadAsync` now uses
+`HttpCompletionOption.ResponseHeadersRead`, so the body is streamed instead of being
+buffered by the handler. On top of that:
+
+* the declared `Content-Length` is checked **before** the body is read, so an oversized
+  asset is refused without downloading it;
+* the copy itself is bounded by `Cloudinary:MaxDownloadBytes` (10 MB by default), so a
+  response that lies about its length — or a chunked one that never ends — is cut off
+  instead of filling the RAM.
+
+The **upload** path got the same treatment in Phase 4: `ImageValidator` now probes the
+dimensions from the **binary header** (the PNG IHDR chunk, the JPEG SOF marker) and
+rejects an oversized image **before** SkiaSharp decodes it, so a decompression bomb can
+no longer make the decoder allocate gigabytes. See `docs/PHASE-4-BACKEND.md` §2.4.
+
 ---
 
 ### P2-04 — `OcrCleanupService` retries only hourly and only for OCR temp assets
@@ -578,6 +593,15 @@ configurable. A file orphaned by P1-08 has no cleanup path at all.
 **Proposed fix:** consolidate the document/entity mapping, remove the unused usings and the
 `int.MaxValue` value-length override, and fold `ApiClient` into `UsersApiClient`.
 
+**Resolution (Phase 4, partial):** the `internal` shims `ValidateMetadataPublic` /
+`MapToDtoPublic` are gone — the two members they wrapped are now `internal` and the
+OCR service calls them directly — and the unused `using System.Text.RegularExpressions;`
+of `UserService.cs` is removed. The parallel `Entity` / `Document` type hierarchies
+remain **by design**: the mapping between them lives in one place (`MongoMappings`), and
+collapsing them would couple the domain model to the persistence model for no
+measurable gain. The `int.MaxValue` value-length override is deliberate: the request
+body is bounded by the multipart limit instead.
+
 ---
 
 ### P2-06 — The OCR microservice has no structured logging, no correlation ID and no metrics
@@ -601,6 +625,19 @@ duration, the stage durations, the queue depth, the in-flight count, the engine 
 upload sizes and the error rate (`services/paddleocr/app/metrics.py`). The **trace context is
 not yet propagated** — that part stays with Phase 8, which owns the observability stack. See
 §7 of `docs/PHASE-3-OCR-OPTIMIZATION.md`.
+
+**Resolution (Phase 4):** ✅ **Closed.** The trace context is now propagated **end to end**:
+
+* the API has a `CorrelationIdMiddleware` that gives every request an id (taken from the
+  `X-Request-Id` header when it is valid, generated otherwise), puts it into
+  `HttpContext.TraceIdentifier`, into the response header and into the logging scope;
+* a `CorrelationIdPropagationHandler` copies that id into every outbound call, so the OCR
+  hop and the Cloudinary hop carry it;
+* the OCR service accepts the same header, validates it with the same rules and echoes it
+  back in **every** response.
+
+So a slow scan can now be correlated across the two services. See §2.1 of
+`docs/PHASE-4-BACKEND.md`.
 
 ---
 

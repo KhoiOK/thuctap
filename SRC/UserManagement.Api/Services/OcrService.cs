@@ -310,7 +310,7 @@ public class OcrService : IOcrService
         var documentNumber = (request.DocumentNumber ?? string.Empty).Trim();
 
         // Validate using the same rules as the manual flow (BR-08, BR-10).
-        IdentityDocumentService.ValidateMetadataPublic(
+        IdentityDocumentService.ValidateMetadata(
             documentType, documentNumber, request.IssuedDate, request.ExpiryDate);
 
         await EnsureDocumentTypeSlotAvailableAsync(userId, documentType, cancellationToken);
@@ -447,7 +447,7 @@ public class OcrService : IOcrService
             throw;
         }
 
-        return IdentityDocumentService.MapToDtoPublic(doc);
+        return IdentityDocumentService.MapToDto(doc);
     }
     // =================== helpers ===================
 

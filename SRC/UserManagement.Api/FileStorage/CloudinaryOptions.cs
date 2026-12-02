@@ -66,4 +66,14 @@ public class CloudinaryOptions
 
     /// <summary>Timeout for calls to the Cloudinary API.</summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The largest asset that may be streamed back through the API (Phase 4).
+    /// </summary>
+    /// <remarks>
+    /// An identity document is a few hundred kilobytes at most. The limit is a
+    /// safety net: it bounds the memory a single image view can hold, and it
+    /// refuses an oversized asset BEFORE the body is read instead of after.
+    /// </remarks>
+    public long MaxDownloadBytes { get; set; } = 10 * 1024 * 1024;
 }

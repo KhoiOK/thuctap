@@ -160,6 +160,19 @@ public class AuthController : ControllerBase
         {
             var account = await _auth.CreateAccountAsync(
                 request.Username, request.Password, request.Role, request.UserId, cancellationToken);
+
+            // The service returns null when the account could not be created
+            // (for example when the username is already taken). That is a
+            // conflict, not an empty 201.
+            if (account is null)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Tên đăng nhập đã tồn tại.",
+                    Status = StatusCodes.Status409Conflict
+                });
+            }
+
             return CreatedAtAction(nameof(ListAccounts), Map(account));
         }
         catch (InvalidOperationException ex)

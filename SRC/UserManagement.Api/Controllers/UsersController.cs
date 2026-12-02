@@ -28,10 +28,20 @@ namespace UserManagement.Api.Controllers;
 public class UsersController : AppControllerBase
 {
     private readonly IUserService _users;
+    private readonly IIdempotencyService _idempotency;
+    private readonly IdempotencyOptions _idempotencyOptions;
+    private readonly ILogger<UsersController> _logger;
 
-    public UsersController(IUserService users)
+    public UsersController(
+        IUserService users,
+        IIdempotencyService idempotency,
+        Microsoft.Extensions.Options.IOptions<IdempotencyOptions> idempotencyOptions,
+        ILogger<UsersController> logger)
     {
         _users = users;
+        _idempotency = idempotency;
+        _idempotencyOptions = idempotencyOptions.Value;
+        _logger = logger;
     }
 
     // API-01
@@ -97,6 +107,7 @@ public class UsersController : AppControllerBase
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<UserDetailDto>> Create(
         [FromBody] UserUpsertRequest request,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
         CancellationToken cancellationToken)
     {
         if (request is null)
@@ -107,7 +118,45 @@ public class UsersController : AppControllerBase
             });
         }
 
+        // The idempotency key is validated BEFORE anything else: an invalid key
+        // is a client mistake and must not create a record.
+        var key = IdempotencyOptions.ValidateKey(idempotencyKey, _idempotencyOptions.MaxKeyLength);
+        const string operation = "user.create";
+
+        // A replay: the same key was already used. The stored answer is returned
+        // instead of creating a SECOND record. This is what makes a retry after
+        // a network timeout safe.
+        var replay = await _idempotency.TryGetAsync(key, operation, cancellationToken);
+        if (replay is not null && Guid.TryParse(replay.ResourceId, out var replayedId))
+        {
+            _logger.LogInformation(
+                "The create of the user was replayed from the idempotency key (user {UserId}).",
+                replayedId);
+
+            var replayed = await _users.GetByIdAsync(replayedId, cancellationToken);
+            if (replayed is not null)
+            {
+                return CreatedAtRoute("GetUserById", new { id = replayed.Id }, replayed);
+            }
+
+            // The record is gone (it was deleted in the meantime). The key is
+            // still spent, so the request is treated as a fresh one - but the
+            // stale key must not point at a record that does not exist.
+            _logger.LogWarning(
+                "The idempotency key points at the user {UserId}, which no longer exists.",
+                replayedId);
+        }
+
         var created = await _users.CreateAsync(request, cancellationToken);
+
+        // The answer is stored so that a later retry of the same key replays it.
+        await _idempotency.TryStoreAsync(
+            key,
+            operation,
+            StatusCodes.Status201Created,
+            created.Id.ToString(),
+            cancellationToken);
+
         return CreatedAtRoute("GetUserById", new { id = created.Id }, created);
     }
 

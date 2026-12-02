@@ -29,7 +29,6 @@ public class UsersControllerTests : IAsyncLifetime
 {
     private TestApiFactory _factory = null!;
     private HttpClient _client = null!;
-    private int _emailCounter;
 
     public async Task InitializeAsync()
     {

@@ -53,6 +53,12 @@ public sealed class MongoDbContext : IMongoDbContext
     /// </summary>
     public const string DeletedIdentityDocumentsCollection = "deletedIdentityDocuments";
 
+    /// <summary>
+    /// Name of the collection holding the answers of the requests that carried an
+    /// idempotency key. It makes a create operation replayable (Phase 4).
+    /// </summary>
+    public const string IdempotencyRecordsCollection = "idempotencyRecords";
+
     private readonly IMongoDatabase _database;
 
     public MongoDbContext(IMongoClient client, MongoDbOptions options)
@@ -85,6 +91,7 @@ public sealed class MongoDbContext : IMongoDbContext
         var t when t == typeof(Auth.RefreshTokenDocument) => RefreshTokensCollection,
         var t when t == typeof(Documents.AuditLogDocument) => AuditLogsCollection,
         var t when t == typeof(Documents.DeletedIdentityDocumentDocument) => DeletedIdentityDocumentsCollection,
+        var t when t == typeof(Documents.IdempotencyRecordDocument) => IdempotencyRecordsCollection,
         _ => throw new InvalidOperationException($"No MongoDB collection is mapped for {typeof(TDocument).Name}.")
     };
 }

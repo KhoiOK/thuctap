@@ -291,6 +291,38 @@ public sealed class MongoIndexInitializer
         await CreateAsync(report, quarantine, new CreateIndexModel<DeletedIdentityDocumentDocument>(
             Builders<DeletedIdentityDocumentDocument>.IndexKeys.Ascending(d => d.DeletedAt),
             new CreateIndexOptions { Name = "IX_DeletedIdentityDocuments_DeletedAt" }), required: false, cancellationToken);
+
+        await EnsurePhase4IndexesAsync(report, cancellationToken);
+    }
+
+    /// <summary>
+    /// The indexes of the Phase 4 collections: the idempotency records.
+    /// </summary>
+    /// <remarks>
+    /// The unique index on the scope is the mechanism that makes the idempotency
+    /// work: two concurrent requests with the same key race on this index and
+    /// exactly one of them wins.
+    /// </remarks>
+    private async Task EnsurePhase4IndexesAsync(IndexHealthReport report, CancellationToken cancellationToken)
+    {
+        var idempotency = _context.GetCollection<IdempotencyRecordDocument>();
+
+        // UX_IdempotencyRecords_Scope - the uniqueness of an idempotency key.
+        // It is REQUIRED: without it two requests with the same key would both
+        // create a record, and the idempotency would be a lie.
+        await CreateAsync(report, idempotency, new CreateIndexModel<IdempotencyRecordDocument>(
+            Builders<IdempotencyRecordDocument>.IndexKeys.Ascending(i => i.Scope),
+            new CreateIndexOptions { Name = "UX_IdempotencyRecords_Scope", Unique = true }), required: true, cancellationToken);
+
+        // TTL_IdempotencyRecords_ExpiresAt - MongoDB removes the expired records
+        // on its own, so the collection does not grow without bound.
+        await CreateAsync(report, idempotency, new CreateIndexModel<IdempotencyRecordDocument>(
+            Builders<IdempotencyRecordDocument>.IndexKeys.Ascending(i => i.ExpiresAt),
+            new CreateIndexOptions
+            {
+                Name = "TTL_IdempotencyRecords_ExpiresAt",
+                ExpireAfter = TimeSpan.Zero
+            }), required: false, cancellationToken);
     }
 
     /// <summary>

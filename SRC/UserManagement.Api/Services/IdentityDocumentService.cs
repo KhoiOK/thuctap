@@ -451,6 +451,11 @@ public class IdentityDocumentService : IIdentityDocumentService
     /// <summary>
     /// Validates the document metadata (BR-08, BR-10).
     /// </summary>
+    /// <summary>
+    /// Validates the metadata of a document (BR-08, BR-10). Shared with the OCR
+    /// service, which lives in the same assembly - that is why the member is
+    /// `internal` and not `private`.
+    /// </summary>
     internal static void ValidateMetadata(DocumentType type, string documentNumber, DateOnly? issuedDate, DateOnly? expiryDate)
     {
         var errors = new Dictionary<string, List<string>>();
@@ -535,7 +540,11 @@ public class IdentityDocumentService : IIdentityDocumentService
         }
     }
 
-    private static IdentityDocumentListItemDto MapToDto(IdentityDocument doc)
+    /// <summary>
+    /// Maps a document to its DTO. Shared with the OCR service, which lives in
+    /// the same assembly - that is why the member is `internal` and not `private`.
+    /// </summary>
+    internal static IdentityDocumentListItemDto MapToDto(IdentityDocument doc)
     {
         return new IdentityDocumentListItemDto(
             doc.Id,
@@ -565,12 +574,4 @@ public class IdentityDocumentService : IIdentityDocumentService
         return $"W/\"{size:x}-{versionText:x}-{hex}\"";
     }
 
-    // ---------- public helpers used by the OCR service ----------
-
-    /// <summary>Exposes <see cref="ValidateMetadata"/> to the OCR service.</summary>
-    internal static void ValidateMetadataPublic(DocumentType type, string documentNumber, DateOnly? issuedDate, DateOnly? expiryDate)
-        => ValidateMetadata(type, documentNumber, issuedDate, expiryDate);
-
-    /// <summary>Exposes <see cref="MapToDto"/> to the OCR service.</summary>
-    internal static IdentityDocumentListItemDto MapToDtoPublic(IdentityDocument doc) => MapToDto(doc);
 }

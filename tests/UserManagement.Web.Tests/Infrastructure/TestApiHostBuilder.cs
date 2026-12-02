@@ -10,6 +10,7 @@ using UserManagement.Api.Auth;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.FileStorage;
+using UserManagement.Api.Http;
 using UserManagement.Api.Middleware;
 using UserManagement.Api.Ocr;
 using UserManagement.Api.Services;
@@ -102,6 +103,16 @@ internal static class TestApiHostBuilder
         builder.Services.AddHttpContextAccessor();
         // Phase 2 - the identity of the caller of the current request.
         builder.Services.AddScoped<ICurrentActorAccessor, CurrentActorAccessor>();
+
+        // Phase 4 - the idempotency records and the HTTP resilience. They are
+        // part of the controllers and of the HTTP clients, so the test host has
+        // to register them exactly like `Program.cs` does.
+        builder.Services.Configure<HttpResilienceOptions>(builder.Configuration.GetSection(HttpResilienceOptions.SectionName));
+        builder.Services.AddTransient<TransientHttpRetryHandler>();
+        builder.Services.AddTransient<CorrelationIdPropagationHandler>();
+        builder.Services.Configure<IdempotencyOptions>(builder.Configuration.GetSection(IdempotencyOptions.SectionName));
+        builder.Services.AddScoped<IIdempotencyRepository, IdempotencyRepository>();
+        builder.Services.AddScoped<IIdempotencyService, IdempotencyService>();
         builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
         builder.Services.AddProblemDetails();
         builder.Services.AddScoped<ModelStateValidationFilter>();
@@ -222,6 +233,10 @@ internal static class TestApiHostBuilder
             app.UseSwagger();
             app.UseSwaggerUI();
         }
+        // The correlation id middleware is the outermost one, exactly like in
+        // `Program.cs`: it must wrap the exception handler so the `traceId` of
+        // the ProblemDetails body is the correlation id.
+        app.UseMiddleware<CorrelationIdMiddleware>();
         app.UseExceptionHandler();
         app.UseStatusCodePages();
         app.UseRouting();

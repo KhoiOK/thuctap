@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -53,6 +54,22 @@ app = FastAPI(
     version=ENGINE_VERSION,
     description="OCR service for Vietnamese CCCD / CMND two-sided scanning.",
 )
+
+
+@app.middleware("http")
+async def correlation_id_middleware(request: Request, call_next):
+    """Puts the correlation id of the request into every response.
+
+    The id is the one of the caller when it is valid, a new one otherwise. It
+    is echoed back in the `X-Request-Id` header so a trace can be followed
+    across the .NET API and this service.
+    """
+    correlation_id = _resolve_correlation_id(request)
+    request.state.correlation_id = correlation_id
+
+    response = await call_next(request)
+    response.headers[CORRELATION_HEADER] = correlation_id
+    return response
 
 # Label patterns (without diacritics, lower case) used to split the raw text into fields.
 #
@@ -1634,8 +1651,35 @@ async def _read_upload(upload: UploadFile, label: str) -> bytes:
     return data
 
 
+# The header that carries the correlation id between the services. It is the
+# same name the .NET API uses, so the trace is continuous across the two.
+CORRELATION_HEADER = "X-Request-Id"
+
+# The longest accepted correlation id. A longer value is replaced instead of
+# being echoed back, so a client cannot flood the log with a huge header.
+_MAX_CORRELATION_LENGTH = 128
+
+# The characters a correlation id may contain. Only letters, digits, dashes and
+# underscores are accepted: a value that reaches a log line must not be able to
+# forge one (a newline would start a new log entry).
+_CORRELATION_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _resolve_correlation_id(request: Request) -> str:
+    """Returns the correlation id of the request.
+
+    The id of the caller is used when it is valid, a new one is generated
+    otherwise. The value never contains personal data.
+    """
+    incoming = request.headers.get(CORRELATION_HEADER, "")
+    if incoming and len(incoming) <= _MAX_CORRELATION_LENGTH and _CORRELATION_PATTERN.match(incoming):
+        return incoming
+    return uuid.uuid4().hex
+
+
 @app.post("/ocr/identity-document")
 async def ocr_identity_document(
+    request: Request,
     front: UploadFile = File(...),
     back: Optional[UploadFile] = File(None),
     documentType: str = Form("CCCD"),
@@ -1645,6 +1689,11 @@ async def ocr_identity_document(
     # The stage timings. They contain no PII - only the duration of each step.
     stages: Dict[str, int] = {}
     outcome = "success"
+
+    # The correlation id ties this call to the .NET API request that triggered
+    # it. It is forwarded by the API (Phase 4) and is echoed back in the
+    # response header, so a trace can be followed across the two services.
+    correlation_id = _resolve_correlation_id(request)
 
     try:
         # ---- the upload is read and validated BEFORE anything else ----

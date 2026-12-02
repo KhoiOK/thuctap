@@ -10,6 +10,7 @@ using MongoDB.Driver;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.FileStorage;
+using UserManagement.Api.Http;
 using UserManagement.Api.Middleware;
 using UserManagement.Api.Ocr;
 using UserManagement.Api.Services;
@@ -197,7 +198,9 @@ public class LiveOcrTestHarness : IAsyncLifetime, IDisposable
         {
             var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OcrOptions>>().Value;
             client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds <= 0 ? 30 : options.TimeoutSeconds);
-        });
+        })
+        .AddHttpMessageHandler<TransientHttpRetryHandler>()
+        .AddHttpMessageHandler<CorrelationIdPropagationHandler>();
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ImageValidator>();
         builder.Services.AddSingleton<OcrNormalizer>();
@@ -235,6 +238,16 @@ public class LiveOcrTestHarness : IAsyncLifetime, IDisposable
         builder.Services.AddHttpContextAccessor();
         // Phase 2 - the identity of the caller of the current request.
         builder.Services.AddScoped<ICurrentActorAccessor, CurrentActorAccessor>();
+
+        // Phase 4 - the idempotency records and the HTTP resilience. They are
+        // part of the controllers and of the HTTP clients, so the test host has
+        // to register them exactly like `Program.cs` does.
+        builder.Services.Configure<HttpResilienceOptions>(builder.Configuration.GetSection(HttpResilienceOptions.SectionName));
+        builder.Services.AddTransient<TransientHttpRetryHandler>();
+        builder.Services.AddTransient<CorrelationIdPropagationHandler>();
+        builder.Services.Configure<IdempotencyOptions>(builder.Configuration.GetSection(IdempotencyOptions.SectionName));
+        builder.Services.AddScoped<IIdempotencyRepository, IdempotencyRepository>();
+        builder.Services.AddScoped<IIdempotencyService, IdempotencyService>();
         builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
         builder.Services.AddProblemDetails();
         builder.Services.AddScoped<ModelStateValidationFilter>();
