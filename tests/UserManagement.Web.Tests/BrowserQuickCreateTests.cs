@@ -26,7 +26,7 @@ public class BrowserQuickCreateTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await _harness.InitializeAsync();
-        (_context, _page) = await _harness.NewPageAsync();
+        (_context, _page) = await _harness.NewSignedInPageAsync();
 
         _page.Console += (_, msg) =>
         {
@@ -328,3 +328,4 @@ public class BrowserQuickCreateTests : IAsyncLifetime
         await Assertions.Expect(_page.Locator("select#DocumentType")).ToHaveValueAsync("CCCD");
     }
 }
+

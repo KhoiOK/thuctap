@@ -4,6 +4,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MongoDB.Driver;
+using System.Net.Http.Headers;
+using UserManagement.Api.Auth;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.FileStorage;
 using Xunit;
@@ -19,6 +21,12 @@ namespace UserManagement.Api.Tests.Infrastructure;
 /// The MongoDB server itself is NOT started by the tests: the connection string comes
 /// from the <c>MONGODB_TEST_URI</c> environment variable (fallback:
 /// <c>mongodb://127.0.0.1:27017</c>). See <c>docs/MongoDB-Migration.md</c>.
+///
+/// <para>
+/// Since Phase 1 the API refuses to start without a JWT signing key, so the factory
+/// injects a throw-away test key. It is a compile-time constant of the test project
+/// and is never used outside the test host.
+/// </para>
 /// </summary>
 public class TestApiFactory : WebApplicationFactory<ApiProgram>, IAsyncLifetime
 {
@@ -39,7 +47,15 @@ public class TestApiFactory : WebApplicationFactory<ApiProgram>, IAsyncLifetime
             {
                 ["ConnectionStrings:MongoDb"] = MongoConnectionString,
                 ["MongoDb:DatabaseName"] = DatabaseName,
-                ["MongoDb:EnsureIndexesOnStartup"] = "true"
+                ["MongoDb:EnsureIndexesOnStartup"] = "true",
+                ["Auth:Issuer"] = TestAuth.Issuer,
+                ["Auth:Audience"] = TestAuth.Audience,
+                ["Auth:JwtSigningKey"] = TestAuth.SigningKey,
+                ["Auth:AccessTokenMinutes"] = "60",
+                ["Auth:RefreshTokenDays"] = "7",
+                // No bootstrap administrator in the tests: the tests create the
+                // accounts they need explicitly.
+                ["Auth:BootstrapAdminPassword"] = string.Empty
             });
         });
 
@@ -63,6 +79,26 @@ public class TestApiFactory : WebApplicationFactory<ApiProgram>, IAsyncLifetime
         var initializer = scope.ServiceProvider.GetRequiredService<MongoIndexInitializer>();
         await initializer.InitializeAsync();
     }
+
+    /// <summary>
+    /// Creates a client whose requests carry a bearer token of the given role. The
+    /// client is the in-memory test-server client, so the requests go through the
+    /// whole ASP.NET Core pipeline.
+    /// </summary>
+    public HttpClient CreateAuthenticatedClient(string role, Guid? userId = null)
+    {
+        var client = CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", TestAuth.IssueToken(Services, role, userId));
+        return client;
+    }
+
+    /// <summary>
+    /// Creates an administrator client that owns the given user record. The tests use
+    /// it to exercise the "admin manages everybody" path.
+    /// </summary>
+    public HttpClient CreateAdminClient(Guid? userId = null)
+        => CreateAuthenticatedClient(AppRoles.Admin, userId);
 
     public new async Task DisposeAsync()
     {

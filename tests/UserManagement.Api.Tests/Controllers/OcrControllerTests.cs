@@ -31,7 +31,7 @@ public class OcrControllerTests : IAsyncLifetime
     {
         _factory = new TestApiFactory();
         await _factory.InitializeAsync();
-        _client = _factory.CreateClient();
+        _client = _factory.CreateAdminClient();
     }
 
     public async Task DisposeAsync()

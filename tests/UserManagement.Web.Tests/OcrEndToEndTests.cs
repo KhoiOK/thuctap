@@ -48,7 +48,7 @@ public class OcrEndToEndTests : IAsyncLifetime
 
     private async Task<Guid> CreateUserAsync(string fullName, string email, string phone)
     {
-        using var apiHttp = new HttpClient { BaseAddress = _harness.ApiBaseAddress };
+        using var apiHttp = CreateApiClient();
         var json = JsonSerializer.Serialize(new
         {
             fullName,
@@ -64,10 +64,22 @@ public class OcrEndToEndTests : IAsyncLifetime
         return Guid.Parse(doc.RootElement.GetProperty("id").GetString()!);
     }
 
+    /// <summary>
+    /// Creates an API client that carries the administrator's bearer token. The API
+    /// is protected since Phase 1, so a direct call without a token gets 401.
+    /// </summary>
+    private HttpClient CreateApiClient()
+    {
+        var client = new HttpClient { BaseAddress = _harness.ApiBaseAddress };
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", _harness.IssueAdminToken());
+        return client;
+    }
+
     /// <summary>Runs the OCR scan (API-12) and returns the parsed response.</summary>
     private async Task<JsonDocument> ScanAsync(Guid userId, bool includeBack)
     {
-        using var apiHttp = new HttpClient { BaseAddress = _harness.ApiBaseAddress };
+        using var apiHttp = CreateApiClient();
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent("CCCD"), "documentType");
 
@@ -121,7 +133,7 @@ public class OcrEndToEndTests : IAsyncLifetime
         }
 
         // ---- API-13: confirm ----
-        using var apiHttp = new HttpClient { BaseAddress = _harness.ApiBaseAddress };
+        using var apiHttp = CreateApiClient();
         var confirmBody = JsonSerializer.Serialize(new
         {
             scanId,
@@ -177,7 +189,7 @@ public class OcrEndToEndTests : IAsyncLifetime
         using var scan = await ScanAsync(userId, includeBack: true);
         var scanId = Guid.Parse(scan.RootElement.GetProperty("scanId").GetString()!);
 
-        using var apiHttp = new HttpClient { BaseAddress = _harness.ApiBaseAddress };
+        using var apiHttp = CreateApiClient();
         var confirmBody = JsonSerializer.Serialize(new
         {
             scanId,
@@ -211,7 +223,7 @@ public class OcrEndToEndTests : IAsyncLifetime
         using var scan = await ScanAsync(userA, includeBack: true);
         var scanId = Guid.Parse(scan.RootElement.GetProperty("scanId").GetString()!);
 
-        using var apiHttp = new HttpClient { BaseAddress = _harness.ApiBaseAddress };
+        using var apiHttp = CreateApiClient();
         var confirmBody = JsonSerializer.Serialize(new
         {
             scanId,
@@ -238,7 +250,7 @@ public class OcrEndToEndTests : IAsyncLifetime
             $"dupb-{Guid.NewGuid():N}@example.com",
             "09" + (DateTime.UtcNow.Ticks + 19).ToString()[^8..]);
 
-        using var apiHttp = new HttpClient { BaseAddress = _harness.ApiBaseAddress };
+        using var apiHttp = CreateApiClient();
 
         foreach (var (userId, number) in new[] { (userA, "001099111111"), (userB, "001099111111") })
         {
@@ -269,7 +281,7 @@ public class OcrEndToEndTests : IAsyncLifetime
             $"noback-{Guid.NewGuid():N}@example.com",
             "09" + (DateTime.UtcNow.Ticks + 23).ToString()[^8..]);
 
-        using var apiHttp = new HttpClient { BaseAddress = _harness.ApiBaseAddress };
+        using var apiHttp = CreateApiClient();
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent("CCCD"), "documentType");
         var front = new ByteArrayContent(CreateJpeg());

@@ -10,5 +10,6 @@
   <Folder Name="/tools/">
     <Project Path="tools/SqlToMongoMigrator/SqlToMongoMigrator.csproj" />
     <Project Path="tools/RsInit/RsInit.csproj" />
+    <Project Path="tools/SeedAdmin/SeedAdmin.csproj" />
   </Folder>
 </Solution>

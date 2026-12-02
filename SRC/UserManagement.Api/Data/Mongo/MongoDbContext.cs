@@ -37,6 +37,12 @@ public sealed class MongoDbContext : IMongoDbContext
     /// <summary>Name of the collection holding the OCR scan audit trail.</summary>
     public const string OcrExtractionResultsCollection = "ocrExtractionResults";
 
+    /// <summary>Name of the collection holding the operator login accounts.</summary>
+    public const string AccountsCollection = "accounts";
+
+    /// <summary>Name of the collection holding the hashed refresh tokens.</summary>
+    public const string RefreshTokensCollection = "refreshTokens";
+
     private readonly IMongoDatabase _database;
 
     public MongoDbContext(IMongoClient client, MongoDbOptions options)
@@ -65,6 +71,8 @@ public sealed class MongoDbContext : IMongoDbContext
         var t when t == typeof(Documents.UserDocument) => UsersCollection,
         var t when t == typeof(Documents.IdentityDocumentDocument) => IdentityDocumentsCollection,
         var t when t == typeof(Documents.OcrExtractionResultDocument) => OcrExtractionResultsCollection,
+        var t when t == typeof(Auth.AccountDocument) => AccountsCollection,
+        var t when t == typeof(Auth.RefreshTokenDocument) => RefreshTokensCollection,
         _ => throw new InvalidOperationException($"No MongoDB collection is mapped for {typeof(TDocument).Name}.")
     };
 }

@@ -24,7 +24,7 @@ public class BrowserUserCrudTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await _harness.InitializeAsync();
-        (_context, _page) = await _harness.NewPageAsync();
+        (_context, _page) = await _harness.NewSignedInPageAsync();
 
         _page.Console += (_, msg) =>
         {
@@ -85,7 +85,7 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await _page.Locator("#DateOfBirth").FillAsync("1995-04-20");
         await _page.Locator("#Gender").SelectOptionAsync("male");
         await _page.Locator("#Address").FillAsync("1 Đường Nguyễn Huệ");
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
 
         await _page.WaitForURLAsync(url => url.Contains("/Users/Details/"), new PageWaitForURLOptions { Timeout = 15000 });
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
@@ -109,7 +109,7 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await _page.Locator("#FullName").FillAsync("Nguyễn Email Sai");
         await _page.Locator("#Email").FillAsync("khong-phai-email");
         await _page.Locator("#PhoneNumber").FillAsync("0912345679");
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
 
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
 
@@ -131,7 +131,7 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await _page.Locator("#FullName").FillAsync("Người Dùng Trùng");
         await _page.Locator("#Email").FillAsync(email);
         await _page.Locator("#PhoneNumber").FillAsync("0912345681");
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
 
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
 
@@ -147,7 +147,7 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await _page.Locator("#FullName").FillAsync("");
         await _page.Locator("#Email").FillAsync("");
         await _page.Locator("#PhoneNumber").FillAsync("");
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
 
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
 
@@ -178,7 +178,7 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await GoToAsync($"/Users/Edit/{id}");
         await _page.Locator("#FullName").FillAsync("Tên Mới");
         await _page.Locator("#Address").FillAsync("99 Nguyễn Huệ, TP.HCM");
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
 
         await _page.WaitForURLAsync(url => url.Contains("/Users/Details/"), new PageWaitForURLOptions { Timeout = 15000 });
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
@@ -287,6 +287,10 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await GoToAsync($"/Users/Details/{id}");
         await _page.GetByRole(AriaRole.Link, new() { Name = "Xóa", Exact = true }).ClickAsync();
         await _page.Locator("#confirmDeleteModal [data-submit]").ClickAsync();
+
+        // The delete is an asynchronous request: the toast only appears once the API
+        // has confirmed the soft delete. The email can only be reused AFTER that.
+        await Assertions.Expect(_page.Locator("#toast-container .toast-success")).ToBeVisibleAsync();
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
 
         // The same email must be reusable after a soft delete (FR-06).
@@ -294,10 +298,12 @@ public class BrowserUserCrudTests : IAsyncLifetime
         await _page.Locator("#FullName").FillAsync("Người Dùng Mới Cùng Email");
         await _page.Locator("#Email").FillAsync(email);
         await _page.Locator("#PhoneNumber").FillAsync("0912345689");
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
 
         await _page.WaitForURLAsync(url => url.Contains("/Users/Details/"), new PageWaitForURLOptions { Timeout = 15000 });
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
         await Assertions.Expect(_page.Locator("h1.font-display")).ToHaveTextAsync("Người Dùng Mới Cùng Email");
     }
 }
+
+

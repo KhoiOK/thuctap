@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using UserManagement.Web.Services;
 using UserManagement.Web.ViewModels.Users;
@@ -8,8 +9,15 @@ namespace UserManagement.Web.Controllers;
 /// <summary>
 /// UI-Spec §2: identity-document routes nested under /Users/{userId}/Documents/...
 /// All form actions post to API-07/08/09; the image route proxies API-10.
+///
+/// <para>
+/// <b>Authorization (Phase 1).</b> The whole controller requires a signed-in
+/// operator. The document images are sensitive, so the anonymous access to them
+/// must be closed.
+/// </para>
 /// </summary>
 [Route("Users/{userId:guid}/Documents")]
+[Authorize]
 public class DocumentsController : Controller
 {
     private readonly IUsersApiClient _api;

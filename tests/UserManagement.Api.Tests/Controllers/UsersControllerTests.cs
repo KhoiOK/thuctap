@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using FluentAssertions;
+using UserManagement.Api.Auth;
 using UserManagement.Api.DTOs.Users;
 using UserManagement.Api.Entities;
 using UserManagement.Api.Tests.Infrastructure;
@@ -14,6 +15,11 @@ namespace UserManagement.Api.Tests.Controllers;
 /// End-to-end tests for the User endpoints (API-01..API-05) using
 /// <see cref="TestApiFactory"/> so we exercise the full HTTP pipeline including the
 /// exception middleware and Problem Details formatter.
+///
+/// <para>
+/// Since Phase 1 the API is protected: the tests authenticate as an ADMIN, which is
+/// the role that may manage every user record.
+/// </para>
 /// </summary>
 [CollectionDefinition(nameof(ApiIntegrationCollection), DisableParallelization = true)]
 public class ApiIntegrationCollection { }
@@ -29,7 +35,7 @@ public class UsersControllerTests : IAsyncLifetime
     {
         _factory = new TestApiFactory();
         await _factory.InitializeAsync();
-        _client = _factory.CreateClient();
+        _client = _factory.CreateAdminClient();
     }
 
     public async Task DisposeAsync()
@@ -176,5 +182,72 @@ public class UsersControllerTests : IAsyncLifetime
     {
         var response = await _client.DeleteAsync($"/api/v1/users/{Guid.NewGuid()}");
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    // ============== Phase 1: authorization ==============
+
+    [Fact]
+    public async Task Every_Endpoint_Answers_401_Without_A_Token()
+    {
+        // An anonymous client must not reach a single business endpoint.
+        var anonymous = _factory.CreateClient();
+
+        var responses = new[]
+        {
+            await anonymous.GetAsync("/api/v1/users"),
+            await anonymous.GetAsync($"/api/v1/users/{Guid.NewGuid()}"),
+            await anonymous.PostAsync("/api/v1/users", new StringContent("{}", System.Text.Encoding.UTF8, "application/json")),
+            await anonymous.PutAsync($"/api/v1/users/{Guid.NewGuid()}", new StringContent("{}", System.Text.Encoding.UTF8, "application/json")),
+            await anonymous.DeleteAsync($"/api/v1/users/{Guid.NewGuid()}")
+        };
+
+        foreach (var response in responses)
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+    }
+
+    [Fact]
+    public async Task A_Regular_User_May_Not_Create_A_User()
+    {
+        var user = _factory.CreateAuthenticatedClient(AppRoles.User);
+        var response = await user.PostAsync("/api/v1/users",
+            new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task A_Regular_User_Only_Sees_Its_Own_Record()
+    {
+        var owner = _factory.CreateAuthenticatedClient(AppRoles.User);
+
+        // The admin creates two persons.
+        var first = await (await PostUser(Sample())).Content.ReadFromJsonAsync<UserDetailDto>(JsonOpts);
+        var second = await (await PostUser(Sample())).Content.ReadFromJsonAsync<UserDetailDto>(JsonOpts);
+
+        // A regular user that owns neither of them sees an empty list.
+        var response = await owner.GetAsync("/api/v1/users");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var paged = await response.Content.ReadFromJsonAsync<PagedResultDto<UserListItemDto>>(JsonOpts);
+        paged!.TotalItems.Should().Be(0);
+
+        // And it may not read a record it does not own.
+        var forbidden = await owner.GetAsync($"/api/v1/users/{first!.Id}");
+        forbidden.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task A_Regular_User_Sees_The_Record_It_Owns()
+    {
+        var created = await (await PostUser(Sample())).Content.ReadFromJsonAsync<UserDetailDto>(JsonOpts);
+
+        // A regular user linked to that person.
+        var owner = _factory.CreateAuthenticatedClient(AppRoles.User, created!.Id);
+
+        var response = await owner.GetAsync("/api/v1/users");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var paged = await response.Content.ReadFromJsonAsync<PagedResultDto<UserListItemDto>>(JsonOpts);
+        paged!.TotalItems.Should().Be(1);
+        paged.Items[0].Id.Should().Be(created.Id);
     }
 }

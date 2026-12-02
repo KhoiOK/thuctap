@@ -28,7 +28,7 @@ public class BrowserNavigationTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await _harness.InitializeAsync();
-        (_context, _page) = await _harness.NewPageAsync();
+        (_context, _page) = await _harness.NewSignedInPageAsync();
 
         // Collect console errors and failed requests for every test.
         _page.Console += (_, msg) =>
@@ -330,3 +330,4 @@ public class BrowserNavigationTests : IAsyncLifetime
 
 [CollectionDefinition(nameof(BrowserTestCollection), DisableParallelization = true)]
 public class BrowserTestCollection { }
+

@@ -7,13 +7,10 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using MongoDB.Driver;
+using System.Text.Json;
+using UserManagement.Api.Auth;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.Data.Mongo.Repositories;
-using UserManagement.Api.FileStorage;
-using UserManagement.Api.Middleware;
-using UserManagement.Api.Ocr;
-using UserManagement.Api.Services;
 using UserManagement.Web.Services;
 using Xunit;
 using ApiProgram = UserManagement.Api.Program;
@@ -25,6 +22,12 @@ namespace UserManagement.Web.Tests.Infrastructure;
 /// with a per-test MongoDB database and per-test file storage directory. The API
 /// is launched as a real Kestrel host on a random localhost port; the Web host is
 /// then pointed at that address via <c>Api:BaseUrl</c>.
+///
+/// <para>
+/// Since Phase 1 the API requires a bearer token and the Web application requires a
+/// signed-in operator, so the harness creates an administrator account and signs in
+/// before the tests run.
+/// </para>
 /// </summary>
 public class IntegrationTestHarness : IAsyncLifetime, IDisposable
 {
@@ -54,28 +57,18 @@ public class IntegrationTestHarness : IAsyncLifetime, IDisposable
 
         // ---------- Boot the API as a real Kestrel host ----------
         var apiConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(TestApiHostBuilder.BaseConfiguration(
+                MongoTestData.ConnectionString,
+                DatabaseName,
+                FileStorageRoot,
+                "http://localhost:0"))
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["ConnectionStrings:MongoDb"] = MongoTestData.ConnectionString,
-                ["MongoDb:DatabaseName"] = DatabaseName,
-                ["FileStorage:RootPath"] = FileStorageRoot,
-                ["FileStorage:MaxFileSizeBytes"] = "5242880",
-                ["FileStorage:MaxRequestBodyBytes"] = "11534336",
-                ["FileStorage:MaxPixelSize"] = "8000",
-                ["AllowedOrigins:0"] = "http://localhost:0",
-                ["Ocr:Enabled"] = "true",
-                ["Ocr:BaseUrl"] = "http://localhost:8100",
-                ["Ocr:MinConfidence"] = "0.60",
-                ["Logging:LogLevel:Default"] = "Warning",
                 ["urls"] = $"http://localhost:{_apiPort}"
             })
             .Build();
 
-        // Build the API host by invoking its top-level Main via WebApplication pattern.
-        // The trick: we need the same configuration the API uses in production, including
-        // the file storage, CORS, and database. We re-construct the builder here so we
-        // can target a different port and pass the test config without sharing state.
-        _apiHost = await BuildApiHostAsync(apiConfig);
+        _apiHost = TestApiHostBuilder.Build(apiConfig);
         await _apiHost.StartAsync();
 
         // Create the indexes of the application (the uniqueness rules live there).
@@ -84,6 +77,9 @@ public class IntegrationTestHarness : IAsyncLifetime, IDisposable
             var initializer = scope.ServiceProvider.GetRequiredService<MongoIndexInitializer>();
             await initializer.InitializeAsync();
         }
+
+        // The bootstrap administrator is created by the API itself on the first start.
+        await EnsureAdminAccountAsync();
 
         // ---------- Boot the Web host pointed at the API ----------
         // Set env vars BEFORE the Web host is built. `WebApplication.CreateBuilder` in the
@@ -105,115 +101,105 @@ public class IntegrationTestHarness : IAsyncLifetime, IDisposable
             AllowAutoRedirect = true,
             HandleCookies = true
         });
+
+        await SignInAsync();
     }
 
     /// <summary>
-    /// Builds the API IHost using the same configuration as the API's top-level
-    /// Program.cs. We can't invoke Program.Main directly because of port conflicts,
-    /// so we re-construct the WebApplication with the same services and middleware.
+    /// Signs the test client in as the bootstrap administrator. The Web application
+    /// keeps the tokens in HTTP-only cookies, and the WebApplicationFactory client
+    /// has "HandleCookies" enabled, so every later request is authenticated.
     /// </summary>
-    private static async Task<IHost> BuildApiHostAsync(IConfiguration config)
+    public async Task SignInAsync(string username = TestApiHostBuilder.AdminUsername,
+                                  string password = TestApiHostBuilder.AdminPassword)
     {
-        var builder = WebApplication.CreateBuilder();
-        builder.Configuration.AddConfiguration(config);
-        // Use the same options the API does.
-        var maxRequestBodyBytes = builder.Configuration.GetValue<long?>("FileStorage:MaxRequestBodyBytes") ?? 11_534_336L;
+        var login = await WebClient.GetAsync("/Account/Login");
+        var html = await login.Content.ReadAsStringAsync();
+        var token = ExtractAntiforgeryToken(html);
 
-        builder.Services.Configure<FileStorageOptions>(builder.Configuration.GetSection("FileStorage"));
-        builder.Services.AddSingleton<IFileStorage, LocalFileStorage>();
-        builder.Services.Configure<CloudinaryOptions>(builder.Configuration.GetSection(CloudinaryOptions.SectionName));
-        builder.Services.AddSingleton<ICloudinaryStorage, TestCloudinaryStorage>();
-        builder.Services.Configure<OcrOptions>(builder.Configuration.GetSection(OcrOptions.SectionName));
-        builder.Services.AddSingleton<IPaddleOcrClient, FakePaddleOcrClient>();
-        builder.Services.AddSingleton(TimeProvider.System);
-        builder.Services.AddSingleton<ImageValidator>();
-        builder.Services.AddSingleton<OcrNormalizer>();
+        var response = await WebClient.PostAsync("/Account/Login", new FormUrlEncodedContent(
+            new Dictionary<string, string>
+            {
+                ["Username"] = username,
+                ["Password"] = password,
+                ["ReturnUrl"] = "/Users",
+                ["__RequestVerificationToken"] = token
+            }));
 
-        var connectionString = builder.Configuration.GetConnectionString("MongoDb")
-            ?? throw new InvalidOperationException("ConnectionStrings:MongoDb must be configured.");
+        var body = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.OK,
+            $"the login failed. Body: {body[..Math.Min(500, body.Length)]}");
+        body.Should().NotContain("Tên đăng nhập hoặc mật khẩu không đúng",
+            "the test administrator could not sign in");
+    }
 
-        builder.Services.Configure<MongoDbOptions>(builder.Configuration.GetSection(MongoDbOptions.SectionName));
+    /// <summary>
+    /// Creates the administrator account directly in the database. It is a direct
+    /// insert (not the bootstrap of the API) so the test does not depend on the order
+    /// in which the API host and the indexes come up.
+    /// </summary>
+    private async Task EnsureAdminAccountAsync()    {
+        using var scope = _apiHost!.Services.CreateScope();
+        var accounts = scope.ServiceProvider.GetRequiredService<IAccountRepository>();
+        var passwords = scope.ServiceProvider.GetRequiredService<UserManagement.Api.Auth.IPasswordService>();
 
-        var mongoClientSettings = MongoClientSettings.FromConnectionString(connectionString);
-        mongoClientSettings.ServerSelectionTimeout = TimeSpan.FromSeconds(10);
-        mongoClientSettings.ConnectTimeout = TimeSpan.FromSeconds(10);
-
-        builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(mongoClientSettings));
-        builder.Services.AddSingleton<IMongoDbContext>(sp =>
+        var normalized = TestApiHostBuilder.AdminUsername.ToLowerInvariant();
+        if (await accounts.ExistsByUsernameAsync(normalized))
         {
-            var client = sp.GetRequiredService<IMongoClient>();
-            var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MongoDbOptions>>().Value;
-            return new MongoDbContext(client, options);
-        });
-        builder.Services.AddSingleton<IMongoTransactionRunner, MongoTransactionRunner>();
-        builder.Services.AddSingleton<MongoIndexInitializer>();
-        builder.Services.AddScoped<IUserRepository, UserRepository>();
-        builder.Services.AddScoped<IIdentityDocumentRepository, IdentityDocumentRepository>();
-        builder.Services.AddScoped<IOcrExtractionResultRepository, OcrExtractionResultRepository>();
-
-        builder.Services.AddScoped<IUserService, UserService>();
-        builder.Services.AddScoped<IIdentityDocumentService, IdentityDocumentService>();
-        builder.Services.AddScoped<IOcrService, OcrService>();
-        builder.Services.AddHttpContextAccessor();
-        builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-        builder.Services.AddProblemDetails();
-        builder.Services.AddScoped<ModelStateValidationFilter>();
-
-        // Add controllers from the API assembly (which is not the calling assembly in
-        // this test harness). We discover them via ApplicationPart.
-        var apiAssembly = typeof(ApiProgram).Assembly;
-        builder.Services.AddControllers(options =>
-            {
-                options.Filters.AddService<ModelStateValidationFilter>();
-            })
-            .AddJsonOptions(options =>
-            {
-                options.JsonSerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
-                options.JsonSerializerOptions.DictionaryKeyPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
-                options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter(
-                    System.Text.Json.JsonNamingPolicy.CamelCase, allowIntegerValues: false));
-            })
-            .ConfigureApiBehaviorOptions(options =>
-            {
-                options.SuppressModelStateInvalidFilter = true;
-            })
-            .AddApplicationPart(apiAssembly);
-
-        builder.Services.AddEndpointsApiExplorer();
-        builder.Services.AddSwaggerGen(c =>
-        {
-            c.SwaggerDoc("v1", new Microsoft.OpenApi.Models.OpenApiInfo
-            {
-                Title = "UserManagement.Api",
-                Version = "v1"
-            });
-        });
-        builder.WebHost.ConfigureKestrel(opts => { opts.Limits.MaxRequestBodySize = maxRequestBodyBytes; });
-
-        var app = builder.Build();
-
-        // Apply the same pipeline as Program.cs.
-        if (app.Environment.IsDevelopment())
-        {
-            app.UseSwagger();
-            app.UseSwaggerUI();
+            return;
         }
-        app.UseExceptionHandler();
-        app.UseStatusCodePages();
-        app.UseRouting();
-        app.UseCors(cors =>
-        {
-            var allowedOrigins = builder.Configuration.GetSection("AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
-            if (allowedOrigins.Length > 0)
-            {
-                cors.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials();
-            }
-        });
-        app.MapControllers();
-        app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
-        // Apply pending migrations and start.
-        return app;
+        await accounts.InsertAsync(new UserManagement.Api.Auth.Account
+        {
+            Id = Guid.NewGuid(),
+            Username = TestApiHostBuilder.AdminUsername,
+            UsernameNormalized = normalized,
+            PasswordHash = passwords.Hash(TestApiHostBuilder.AdminPassword),
+            Role = UserManagement.Api.Auth.AppRoles.Admin,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+    }
+
+    /// <summary>
+    /// Issues an access token for the test administrator. The tests that talk to the
+    /// API DIRECTLY (bypassing the web host) need it, because the API is protected
+    /// since Phase 1.
+    /// </summary>
+    public string IssueAdminToken()
+    {
+        using var scope = _apiHost!.Services.CreateScope();
+        var tokens = scope.ServiceProvider.GetRequiredService<UserManagement.Api.Auth.ITokenService>();
+
+        var account = new UserManagement.Api.Auth.Account
+        {
+            Id = Guid.NewGuid(),
+            Username = TestApiHostBuilder.AdminUsername,
+            UsernameNormalized = TestApiHostBuilder.AdminUsername.ToLowerInvariant(),
+            PasswordHash = string.Empty,
+            Role = UserManagement.Api.Auth.AppRoles.Admin,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        return tokens.IssueTokens(account, "test-refresh-token", DateTime.UtcNow.AddDays(1)).AccessToken;
+    }
+
+    /// <summary>
+    /// Extracts the anti-forgery token from a rendered form.
+    /// </summary>
+    public static string ExtractAntiforgeryToken(string html)
+    {
+        var marker = "name=\"__RequestVerificationToken\"";
+        var idx = html.IndexOf(marker, StringComparison.Ordinal);
+        if (idx < 0)
+        {
+            throw new InvalidOperationException("No antiforgery token in form HTML.");
+        }
+
+        var valueStart = html.IndexOf("value=\"", idx, StringComparison.Ordinal) + "value=\"".Length;
+        var valueEnd = html.IndexOf('"', valueStart);
+        return html.Substring(valueStart, valueEnd - valueStart);
     }
 
     public async Task DisposeAsync()

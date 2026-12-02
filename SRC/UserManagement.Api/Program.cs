@@ -187,25 +187,26 @@ builder.Services.AddSingleton<OcrNormalizer>();
 // The accounts live in their own collection, separate from the `users` collection:
 // a login account is a credential, a user record is the managed person.
 // ---------------------------------------------------------------------------
-builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
-
-var authOptions = builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
-
-if (string.IsNullOrWhiteSpace(authOptions.JwtSigningKey))
-{
-    throw new InvalidOperationException(
+// The signing key is validated when the host starts, NOT while this file is being
+// evaluated. Reading the value eagerly would break the integration tests: the test
+// host injects its throw-away key through a configuration source that is only added
+// when the host is built.
+//
+// A missing or too short key is a FATAL configuration error: with a weak key anybody
+// could forge an Admin token, so the application must not accept traffic.
+builder.Services
+    .AddOptions<AuthOptions>()
+    .Bind(builder.Configuration.GetSection(AuthOptions.SectionName))
+    .Validate(
+        o => !string.IsNullOrWhiteSpace(o.JwtSigningKey),
         "The JWT signing key is not configured. Set the environment variable " +
         "'Auth__JwtSigningKey' (or the configuration key 'Auth:JwtSigningKey') to a random " +
         "value of at least 32 characters. Generate one with: " +
-        "dotnet user-secrets set 'Auth:JwtSigningKey' \"<value>\"");
-}
-
-if (authOptions.JwtSigningKey.Length < 32)
-{
-    throw new InvalidOperationException(
-        $"The JWT signing key is too short ({authOptions.JwtSigningKey.Length} characters). " +
-        "At least 32 characters are required for HS256.");
-}
+        "dotnet user-secrets set 'Auth:JwtSigningKey' \"<value>\"")
+    .Validate(
+        o => o.JwtSigningKey.Length >= 32,
+        "The JWT signing key is too short. At least 32 characters are required for HS256.")
+    .ValidateOnStart();
 
 builder.Services
     .AddAuthentication(JwtBearerOptions.SchemeName)

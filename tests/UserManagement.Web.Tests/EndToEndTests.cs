@@ -309,8 +309,11 @@ public class EndToEndTests : IAsyncLifetime
 
     private async Task<Guid> PostUserDirectly(string fullName, string email, string phone)
     {
-        // Use the API client directly to seed a user.
+        // Use the API client directly to seed a user. The API is protected since
+        // Phase 1, so the call carries the administrator's bearer token.
         var apiHttp = new HttpClient { BaseAddress = _harness.ApiBaseAddress };
+        apiHttp.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _harness.IssueAdminToken());
         var body = new
         {
             fullName,

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>SeedAdmin</RootNamespace>
+    <AssemblyName>SeedAdmin</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MongoDB.Driver" Version="3.14.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The API project is referenced on purpose: the tool reuses the EXACT account
+      document class, the collection name and the password hasher of the application,
+      so a hash written by the tool is always verifiable by the API.
+    -->
+    <ProjectReference Include="..\..\SRC\UserManagement.Api\UserManagement.Api.csproj" />
+  </ItemGroup>
+
+</Project>

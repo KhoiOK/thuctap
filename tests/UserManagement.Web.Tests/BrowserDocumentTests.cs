@@ -27,7 +27,7 @@ public class BrowserDocumentTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await _harness.InitializeAsync();
-        (_context, _page) = await _harness.NewPageAsync();
+        (_context, _page) = await _harness.NewSignedInPageAsync();
 
         _page.Console += (_, msg) =>
         {
@@ -108,7 +108,7 @@ public class BrowserDocumentTests : IAsyncLifetime
         await _page.Locator("#DocumentNumber").FillAsync(number);
         await _page.Locator("input[name='FrontImage']").SetInputFilesAsync(NewImage("front.jpg"));
         await _page.Locator("input[name='BackImage']").SetInputFilesAsync(NewImage("back.jpg"));
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
 
         await _page.WaitForURLAsync(url => url.Contains("/Users/Details/"), new PageWaitForURLOptions { Timeout = 20000 });
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
@@ -131,7 +131,7 @@ public class BrowserDocumentTests : IAsyncLifetime
         var userId = await SeedUserAsync("Nguyễn Thiếu Số", $"nodocnum-{Guid.NewGuid():N}@example.com", "0912345693");
 
         await GoToAsync($"/Users/{userId}/Documents/Create");
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
         await _page.WaitForTimeoutAsync(1200);
 
         _page.Url.Should().Contain("/Documents/Create");
@@ -148,7 +148,7 @@ public class BrowserDocumentTests : IAsyncLifetime
         var bad = TestImages.WriteInvalidImage(Path.Combine(Path.GetTempPath(), $"bad-{Guid.NewGuid():N}"), "front.jpg");
         await _page.Locator("input[name='FrontImage']").SetInputFilesAsync(bad);
         await _page.Locator("input[name='BackImage']").SetInputFilesAsync(NewImage("back.jpg"));
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
 
         // The server rejects the fake image and the form re-renders with an error.
@@ -174,7 +174,7 @@ public class BrowserDocumentTests : IAsyncLifetime
         await Assertions.Expect(_page.Locator("[data-ocr-panel]")).ToBeVisibleAsync(new() { Timeout = 20000 });
         await Assertions.Expect(_page.Locator("#DocumentNumber")).ToHaveValueAsync("079095001234", new() { Timeout = 15000 });
 
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
         await _page.WaitForURLAsync(url => url.Contains("/Users/Details/"), new PageWaitForURLOptions { Timeout = 20000 });
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
 
@@ -198,7 +198,7 @@ public class BrowserDocumentTests : IAsyncLifetime
         await Assertions.Expect(_page.Locator("#DocumentNumber")).ToHaveValueAsync("079095001234");
 
         await _page.Locator("#DocumentNumber").FillAsync("079095009999");
-        await _page.Locator("form button[type='submit']").First.ClickAsync();
+        await _page.Locator("#main-content form button[type='submit']").First.ClickAsync();
 
         await _page.WaitForURLAsync(url => url.Contains("/Users/Details/"), new PageWaitForURLOptions { Timeout = 15000 });
         await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
@@ -217,7 +217,15 @@ public class BrowserDocumentTests : IAsyncLifetime
         var userId = await SeedUserAsync("Nguyễn Xem Ảnh", $"imgdoc-{Guid.NewGuid():N}@example.com", "0912345697");
         var docId = await SeedDocumentAsync(userId, DocumentType.CCCD, "079095001235");
 
+        // The image proxy is protected since Phase 1, so the request must carry the
+        // session of a signed-in operator. The browser context already holds it.
         using var http = new HttpClient { BaseAddress = _harness.WebBaseAddress };
+        var cookies = await _context.CookiesAsync();
+        foreach (var cookie in cookies)
+        {
+            http.DefaultRequestHeaders.Add("Cookie", $"{cookie.Name}={cookie.Value}");
+        }
+
         var response = await http.GetAsync($"/Users/{userId}/Documents/{docId}/Image/front");
 
         response.IsSuccessStatusCode.Should().BeTrue($"the image proxy must serve the stored image, got {(int)response.StatusCode}");
@@ -280,3 +288,5 @@ public class BrowserDocumentTests : IAsyncLifetime
         _httpErrors.Should().BeEmpty("no request may return an error status");
     }
 }
+
+

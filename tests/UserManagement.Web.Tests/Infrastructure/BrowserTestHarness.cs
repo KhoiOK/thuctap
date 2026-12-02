@@ -1,13 +1,15 @@
 using System.Net;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
 using MongoDB.Driver;
+using UserManagement.Api.Auth;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.FileStorage;
@@ -28,6 +30,12 @@ namespace UserManagement.Web.Tests.Infrastructure;
 /// Both use per-test doubles:
 /// - <see cref="TestCloudinaryStorage"/> instead of the real Cloudinary account,
 /// - <see cref="FakePaddleOcrClient"/> instead of the PaddleOCR service.
+///
+/// <para>
+/// Since Phase 1 the API requires a bearer token and the Web application requires a
+/// signed-in operator, so the harness creates an administrator account and the tests
+/// sign in through the real login form.
+/// </para>
 ///
 /// Nothing in this harness touches production data, real cloud storage, or any
 /// external service.
@@ -72,25 +80,18 @@ public class BrowserTestHarness : IAsyncLifetime, IDisposable
 
         // ---------------- Backend API on a real Kestrel port ----------------
         var apiConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(TestApiHostBuilder.BaseConfiguration(
+                MongoTestData.ConnectionString,
+                DatabaseName,
+                FileStorageRoot,
+                $"http://localhost:{_webPort}"))
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["ConnectionStrings:MongoDb"] = MongoTestData.ConnectionString,
-                ["MongoDb:DatabaseName"] = DatabaseName,
-                ["FileStorage:RootPath"] = FileStorageRoot,
-                ["FileStorage:MaxFileSizeBytes"] = "5242880",
-                ["FileStorage:MaxRequestBodyBytes"] = "11534336",
-                ["FileStorage:MaxPixelSize"] = "8000",
-                ["AllowedOrigins:0"] = $"http://localhost:{_webPort}",
-                ["Ocr:Enabled"] = "true",
-                ["Ocr:BaseUrl"] = "http://localhost:8100",
-                ["Ocr:MinConfidence"] = "0.60",
-                ["Ocr:HighConfidence"] = "0.85",
-                ["Logging:LogLevel:Default"] = "Warning",
                 ["urls"] = $"http://localhost:{_apiPort}"
             })
             .Build();
 
-        _apiHost = await BuildApiHostAsync(apiConfig);
+        _apiHost = TestApiHostBuilder.Build(apiConfig);
         await _apiHost.StartAsync();
 
         using (var scope = _apiHost.Services.CreateScope())
@@ -98,6 +99,9 @@ public class BrowserTestHarness : IAsyncLifetime, IDisposable
             var initializer = scope.ServiceProvider.GetRequiredService<MongoIndexInitializer>();
             await initializer.InitializeAsync();
         }
+
+        // The administrator account the browser tests sign in with.
+        await EnsureAdminAccountAsync();
 
         // ---------------- Web MVC on a real Kestrel port ----------------
         // The Web app reads its configuration from appsettings.json + environment
@@ -142,6 +146,28 @@ public class BrowserTestHarness : IAsyncLifetime, IDisposable
             options.HeaderName = "RequestVerificationToken";
             options.Cookie.Name = "UserManagement.Antiforgery";
         });
+
+        // Cookie authentication (Phase 1) - the same scheme the Web project uses.
+        webBuilder.Services
+            .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+            .AddCookie(options =>
+            {
+                options.LoginPath = "/Account/Login";
+                options.LogoutPath = "/Account/Logout";
+                options.AccessDeniedPath = "/Account/Login";
+                options.ExpireTimeSpan = TimeSpan.FromHours(8);
+                options.SlidingExpiration = true;
+                options.Cookie.Name = "UserManagement.Session";
+                options.Cookie.HttpOnly = true;
+                options.Cookie.SameSite = SameSiteMode.Strict;
+                options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                options.Cookie.IsEssential = true;
+            });
+
+        webBuilder.Services.AddAuthorization();
+        webBuilder.Services.AddHttpContextAccessor();
+        webBuilder.Services.AddScoped<IWebSession, CookieWebSession>();
+
         webBuilder.Services.AddHttpClient<IApiClient, ApiClient>(client =>
         {
             client.BaseAddress = new Uri(ApiBaseAddress.ToString().TrimEnd('/'));
@@ -151,12 +177,17 @@ public class BrowserTestHarness : IAsyncLifetime, IDisposable
                 new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
         });
         webBuilder.Services.AddScoped<IUsersApiClient, UsersApiClient>();
+        webBuilder.Services.AddScoped<IAuthApiClient, AuthApiClient>();
         webBuilder.Services.Configure<DisplayOptions>(webBuilder.Configuration.GetSection("Display"));
 
         var webApp = webBuilder.Build();
         webApp.UseStaticFiles();
         webApp.UseRouting();
+
+        // PHASE 1: the authentication and the authorization must run before the endpoints.
+        webApp.UseAuthentication();
         webApp.UseAuthorization();
+
         webApp.MapGet("/", context =>
         {
             context.Response.Redirect("/Users");
@@ -178,6 +209,35 @@ public class BrowserTestHarness : IAsyncLifetime, IDisposable
     }
 
     /// <summary>
+    /// Creates the administrator account directly in the database. It is a direct
+    /// insert (not the bootstrap of the API) so the test does not depend on the order
+    /// in which the API host and the indexes come up.
+    /// </summary>
+    private async Task EnsureAdminAccountAsync()
+    {
+        using var scope = _apiHost!.Services.CreateScope();
+        var accounts = scope.ServiceProvider.GetRequiredService<IAccountRepository>();
+        var passwords = scope.ServiceProvider.GetRequiredService<UserManagement.Api.Auth.IPasswordService>();
+
+        var normalized = TestApiHostBuilder.AdminUsername.ToLowerInvariant();
+        if (await accounts.ExistsByUsernameAsync(normalized))
+        {
+            return;
+        }
+
+        await accounts.InsertAsync(new UserManagement.Api.Auth.Account
+        {
+            Id = Guid.NewGuid(),
+            Username = TestApiHostBuilder.AdminUsername,
+            UsernameNormalized = normalized,
+            PasswordHash = passwords.Hash(TestApiHostBuilder.AdminPassword),
+            Role = UserManagement.Api.Auth.AppRoles.Admin,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        });
+    }
+
+    /// <summary>
     /// Creates an isolated browser context (fresh cookies + storage) and a page.
     /// Every test gets its own context so sessions never leak between tests.
     /// </summary>
@@ -191,6 +251,50 @@ public class BrowserTestHarness : IAsyncLifetime, IDisposable
         });
         var page = await context.NewPageAsync();
         return (context, page);
+    }
+
+    /// <summary>
+    /// Creates a browser context and signs it in through the real login form.
+    ///
+    /// <para>
+    /// Since Phase 1 every screen of the web application requires a signed-in
+    /// operator, so a browser test that navigates to /Users would only see the login
+    /// page. The sign-in goes through the real form, so the session cookie is issued
+    /// by the server exactly as it is in production.
+    /// </para>
+    /// </summary>
+    public async Task<(IBrowserContext Context, IPage Page)> NewSignedInPageAsync(
+        int width = 1440, int height = 900)
+    {
+        var (context, page) = await NewPageAsync(width, height);
+        await SignInAsync(page);
+        return (context, page);
+    }
+
+    /// <summary>
+    /// Signs the browser in through the real login form. The test then behaves exactly
+    /// like an operator in a browser: the session cookie is set by the server and the
+    /// access token never reaches the page's JavaScript.
+    /// </summary>
+    public async Task SignInAsync(
+        IPage page,
+        string username = TestApiHostBuilder.AdminUsername,
+        string password = TestApiHostBuilder.AdminPassword)
+    {
+        await page.GotoAsync(Url("/Account/Login"), new PageGotoOptions
+        {
+            WaitUntil = WaitUntilState.NetworkIdle
+        });
+
+        await page.FillAsync("input[name='Username']", username);
+        await page.FillAsync("input[name='Password']", password);
+        await page.ClickAsync("[data-testid='login-submit']");
+
+        // The login redirects to /Users when it succeeds.
+        await page.WaitForURLAsync(url => url.Contains("/Users"), new PageWaitForURLOptions
+        {
+            Timeout = 15_000
+        });
     }
 
     /// <summary>
@@ -236,89 +340,6 @@ public class BrowserTestHarness : IAsyncLifetime, IDisposable
         => relativePath.StartsWith("http", StringComparison.OrdinalIgnoreCase)
             ? relativePath
             : WebBaseAddress.ToString().TrimEnd('/') + relativePath;
-
-    private static async Task<IHost> BuildApiHostAsync(IConfiguration config)
-    {
-        var builder = WebApplication.CreateBuilder();
-        builder.Configuration.AddConfiguration(config);
-        var maxRequestBodyBytes = builder.Configuration.GetValue<long?>("FileStorage:MaxRequestBodyBytes") ?? 11_534_336L;
-
-        builder.Services.Configure<FileStorageOptions>(builder.Configuration.GetSection("FileStorage"));
-        builder.Services.AddSingleton<IFileStorage, LocalFileStorage>();
-        builder.Services.Configure<CloudinaryOptions>(builder.Configuration.GetSection(CloudinaryOptions.SectionName));
-        builder.Services.AddSingleton<ICloudinaryStorage, TestCloudinaryStorage>();
-        builder.Services.Configure<OcrOptions>(builder.Configuration.GetSection(OcrOptions.SectionName));
-        builder.Services.AddSingleton<IPaddleOcrClient, FakePaddleOcrClient>();
-        builder.Services.AddSingleton(TimeProvider.System);
-        builder.Services.AddSingleton<ImageValidator>();
-        builder.Services.AddSingleton<OcrNormalizer>();
-
-        var connectionString = builder.Configuration.GetConnectionString("MongoDb")
-            ?? throw new InvalidOperationException("ConnectionStrings:MongoDb must be configured.");
-        builder.Services.Configure<MongoDbOptions>(builder.Configuration.GetSection(MongoDbOptions.SectionName));
-
-        var mongoClientSettings = MongoClientSettings.FromConnectionString(connectionString);
-        mongoClientSettings.ServerSelectionTimeout = TimeSpan.FromSeconds(10);
-        mongoClientSettings.ConnectTimeout = TimeSpan.FromSeconds(10);
-
-        builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(mongoClientSettings));
-        builder.Services.AddSingleton<IMongoDbContext>(sp =>
-        {
-            var client = sp.GetRequiredService<IMongoClient>();
-            var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MongoDbOptions>>().Value;
-            return new MongoDbContext(client, options);
-        });
-        builder.Services.AddSingleton<IMongoTransactionRunner, MongoTransactionRunner>();
-        builder.Services.AddSingleton<MongoIndexInitializer>();
-        builder.Services.AddScoped<IUserRepository, UserRepository>();
-        builder.Services.AddScoped<IIdentityDocumentRepository, IdentityDocumentRepository>();
-        builder.Services.AddScoped<IOcrExtractionResultRepository, OcrExtractionResultRepository>();
-
-        builder.Services.AddScoped<IUserService, UserService>();
-        builder.Services.AddScoped<IIdentityDocumentService, IdentityDocumentService>();
-        builder.Services.AddScoped<IOcrService, OcrService>();
-        builder.Services.AddHttpContextAccessor();
-        builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-        builder.Services.AddProblemDetails();
-        builder.Services.AddScoped<ModelStateValidationFilter>();
-
-        var apiAssembly = typeof(ApiProgram).Assembly;
-        builder.Services.AddControllers(options =>
-            {
-                options.Filters.AddService<ModelStateValidationFilter>();
-            })
-            .AddJsonOptions(options =>
-            {
-                options.JsonSerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
-                options.JsonSerializerOptions.DictionaryKeyPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
-                options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter(
-                    System.Text.Json.JsonNamingPolicy.CamelCase, allowIntegerValues: false));
-            })
-            .ConfigureApiBehaviorOptions(options =>
-            {
-                options.SuppressModelStateInvalidFilter = true;
-            })
-            .AddApplicationPart(apiAssembly);
-
-        builder.WebHost.ConfigureKestrel(opts => { opts.Limits.MaxRequestBodySize = maxRequestBodyBytes; });
-
-        var app = builder.Build();
-        app.UseExceptionHandler();
-        app.UseStatusCodePages();
-        app.UseRouting();
-        app.UseCors(cors =>
-        {
-            var allowedOrigins = builder.Configuration.GetSection("AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
-            if (allowedOrigins.Length > 0)
-            {
-                cors.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials();
-            }
-        });
-        app.MapControllers();
-        app.MapGet("/health", () => Microsoft.AspNetCore.Http.Results.Ok(new { status = "ok" }));
-
-        return app;
-    }
 
     public async Task DisposeAsync()
     {

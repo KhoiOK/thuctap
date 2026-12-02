@@ -45,7 +45,10 @@ public class DocumentImageProxyTests
     private static UsersApiClient CreateClient(HttpMessageHandler handler)
     {
         var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost:5000/") };
-        return new UsersApiClient(new ApiClient(http), NullLogger<UsersApiClient>.Instance);
+        return new UsersApiClient(
+            new ApiClient(http),
+            new HttpContextAccessor { HttpContext = new DefaultHttpContext() },
+            NullLogger<UsersApiClient>.Instance);
     }
 
     /// <summary>
