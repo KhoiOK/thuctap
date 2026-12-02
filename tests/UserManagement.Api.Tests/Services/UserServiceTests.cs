@@ -20,12 +20,14 @@ public class UserServiceTests : MongoTestBase
 {
     private UserService _sut = null!;
     private TestCloudinaryStorage _cloudinary = null!;
+    private TestActorAccessor _actor = null!;
 
     public override async Task InitializeAsync()
     {
         await base.InitializeAsync();
 
         _cloudinary = new TestCloudinaryStorage();
+        _actor = new TestActorAccessor { Id = Guid.NewGuid(), Role = "Admin" };
 
         var transactions = new MongoTransactionRunner(Client, NullLogger<MongoTransactionRunner>.Instance);
 
@@ -33,8 +35,11 @@ public class UserServiceTests : MongoTestBase
             Users,
             Documents,
             Scans,
+            Quarantine,
+            AuditLogs,
             transactions,
             _cloudinary,
+            _actor,
             NullLogger<UserService>.Instance,
             TimeProvider.System);
     }

@@ -45,6 +45,13 @@ public interface IUserRepository
     Task<bool> SoftDeleteAsync(Guid id, DateTime deletedAtUtc, IClientSessionHandle? session = null, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Undoes a soft-delete: the user becomes active again and the "deletedAt" stamp is
+    /// cleared (Phase 2). It is used by the compensation of a failed soft-delete and by
+    /// the restore path.
+    /// </summary>
+    Task<bool> RestoreAsync(Guid id, DateTime deletedAtUtc, IClientSessionHandle? session = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Returns a page of active users matching the given keyword, sorted as requested,
     /// together with the total number of matches.
     /// </summary>

@@ -26,8 +26,11 @@ public class UserService : IUserService
     private readonly IUserRepository _users;
     private readonly IIdentityDocumentRepository _documents;
     private readonly IOcrExtractionResultRepository _ocrScans;
+    private readonly IDeletedIdentityDocumentRepository _quarantine;
+    private readonly IAuditLogRepository _auditLog;
     private readonly IMongoTransactionRunner _transactions;
     private readonly ICloudinaryStorage _cloudinary;
+    private readonly ICurrentActorAccessor _currentActor;
     private readonly ILogger<UserService> _logger;
     private readonly TimeProvider _time;
 
@@ -35,16 +38,22 @@ public class UserService : IUserService
         IUserRepository users,
         IIdentityDocumentRepository documents,
         IOcrExtractionResultRepository ocrScans,
+        IDeletedIdentityDocumentRepository quarantine,
+        IAuditLogRepository auditLog,
         IMongoTransactionRunner transactions,
         ICloudinaryStorage cloudinary,
+        ICurrentActorAccessor currentActor,
         ILogger<UserService> logger,
         TimeProvider time)
     {
         _users = users;
         _documents = documents;
         _ocrScans = ocrScans;
+        _quarantine = quarantine;
+        _auditLog = auditLog;
         _transactions = transactions;
         _cloudinary = cloudinary;
+        _currentActor = currentActor;
         _logger = logger;
         _time = time;
     }
@@ -175,6 +184,20 @@ public class UserService : IUserService
             throw;
         }
 
+        // The audit entry records the NAMES of the fields that were set - never their
+        // values, because the values are the personal data (name, e-mail, phone, ...).
+        await _auditLog.WriteAsync(new AuditLogEntry
+        {
+            Action = "Create",
+            EntityType = "User",
+            EntityId = user.Id,
+            ActorId = _currentActor.Id,
+            ActorRole = _currentActor.Role,
+            ChangedFields = new[] { "fullName", "email", "phoneNumber", "dateOfBirth", "gender", "address" },
+            OccurredAt = user.CreatedAt,
+            CorrelationId = _currentActor.CorrelationId
+        }, cancellationToken);
+
         return await GetByIdAsync(user.Id, cancellationToken);
     }
 
@@ -194,6 +217,16 @@ public class UserService : IUserService
         await EnsureEmailAvailableAsync(email, excludeUserId: id, cancellationToken);
         await EnsurePhoneAvailableAsync(phone, excludeUserId: id, cancellationToken);
 
+        // The names of the fields whose value actually changes. The audit trail records
+        // the names - never the values, because the values are the personal data.
+        var changedFields = new List<string>();
+        if (!string.Equals(user.FullName, fullName, StringComparison.Ordinal)) changedFields.Add("fullName");
+        if (!string.Equals(user.Email, email, StringComparison.Ordinal)) changedFields.Add("email");
+        if (!string.Equals(user.PhoneNumber, phone, StringComparison.Ordinal)) changedFields.Add("phoneNumber");
+        if (user.DateOfBirth != request.DateOfBirth) changedFields.Add("dateOfBirth");
+        if (user.Gender != request.Gender) changedFields.Add("gender");
+        if (!string.Equals(user.Address, request.Address, StringComparison.Ordinal)) changedFields.Add("address");
+
         user.FullName = fullName;
         user.FullNameSearch = User.BuildFullNameSearch(fullName);
         user.Email = email;
@@ -205,11 +238,66 @@ public class UserService : IUserService
 
         await _users.UpdateAsync(user, cancellationToken: cancellationToken);
 
+        if (changedFields.Count > 0)
+        {
+            await _auditLog.WriteAsync(new AuditLogEntry
+            {
+                Action = "Update",
+                EntityType = "User",
+                EntityId = user.Id,
+                ActorId = _currentActor.Id,
+                ActorRole = _currentActor.Role,
+                ChangedFields = changedFields,
+                OccurredAt = user.UpdatedAt!.Value,
+                CorrelationId = _currentActor.CorrelationId
+            }, cancellationToken);
+        }
+
         return await GetByIdAsync(id, cancellationToken);
     }
 
     // ---------- API-05 Soft delete ----------
 
+    /// <summary>
+    /// Soft-deletes a user and removes their dependents.
+    ///
+    /// <para>
+    /// <b>PHASE 2 - the order of the writes matters.</b> The previous implementation
+    /// deleted the identity documents and the OCR scans FIRST and soft-deleted the user
+    /// LAST. On a MongoDB deployment without transaction support that is a data-loss
+    /// bug: if the last write failed, the CCCD data of a person whose record was still
+    /// active had already been destroyed, and there was no way to get it back - the
+    /// compensating block only wrote a warning to the log.
+    /// </para>
+    ///
+    /// <para>
+    /// The new order is the opposite:
+    /// </para>
+    /// <list type="number">
+    /// <item>
+    /// The user is marked as deleted. This is the single authoritative write: from this
+    /// moment on the record is invisible to every normal query, so nothing can be added
+    /// to or read from it.
+    /// </item>
+    /// <item>
+    /// The dependents are MOVED to the quarantine (not destroyed). The move is
+    /// reversible, so a failure of the following step can be undone.
+    /// </item>
+    /// <item>
+    /// The OCR scans are removed. They are a by-product (the raw OCR result and the
+    /// uploaded images), they are not the identity document, and the BR-15 retention
+    /// rule already defines their lifetime.
+    /// </item>
+    /// </list>
+    ///
+    /// <para>
+    /// When the deployment supports transactions (a replica set or a sharded cluster),
+    /// the whole thing runs in one transaction and the compensation is not needed. On a
+    /// standalone server the compensation runs: the user is un-marked and the
+    /// quarantined documents are restored, so a partial failure leaves the data exactly
+    /// as it was before the call.
+    /// </para>
+    /// </summary>
     public async Task<bool> SoftDeleteAsync(Guid id, CancellationToken cancellationToken)
     {
         var user = await _users.GetByIdAsync(id, includeDeleted: false, cancellationToken);
@@ -229,40 +317,58 @@ public class UserService : IUserService
 
         var deletedAt = _time.GetUtcNow().UtcDateTime;
 
-        // The soft-delete touches three collections (users, identityDocuments,
-        // ocrExtractionResults). On a replica set / sharded cluster the whole thing runs
-        // in one transaction. On a standalone server the runner calls the action without
-        // a session and the compensating strategy below takes over.
-        var documentsDeleted = false;
+        // The state of every step, so the compensation knows exactly what to undo.
+        var userMarked = false;
+        var documentsQuarantined = false;
         var scansDeleted = false;
-        var userDeleted = false;
 
-        await _transactions.ExecuteAsync(async (session, ct) =>
+        try
         {
-            // Eagerly delete the dependent identity documents (BR-05) - the SQL Server
-            // schema used ON DELETE RESTRICT, so the dependents are removed here.
-            await _documents.DeleteByUserAsync(user.Id, session, ct);
-            documentsDeleted = true;
+            await _transactions.ExecuteAsync(async (session, ct) =>
+            {
+                // STEP 1 - the authoritative write. The user becomes invisible. If
+                // everything after this fails, the compensation puts it back.
+                userMarked = await _users.SoftDeleteAsync(user.Id, deletedAt, session, ct);
 
-            // Remove the OCR scan history of this user (the FK was NO_ACTION, so the
-            // records must be removed explicitly).
-            await _ocrScans.DeleteByUserAsync(user.Id, session, ct);
-            scansDeleted = true;
+                // STEP 2 - the dependents are quarantined. The move is reversible.
+                await _quarantine.QuarantineByUserAsync(
+                    user.Id, deletedAt, "User soft-deleted", session, ct);
+                documentsQuarantined = true;
 
-            userDeleted = await _users.SoftDeleteAsync(user.Id, deletedAt, session, ct);
-        }, cancellationToken);
-
-        // Compensating strategy for a standalone server (no transactions available):
-        // undo the deletions when the last write failed.
-        if (!userDeleted && (documentsDeleted || scansDeleted))
+                // STEP 3 - the OCR scans are removed. The SQL Server schema used
+                // ON DELETE NO_ACTION, so the records must be removed explicitly.
+                await _ocrScans.DeleteByUserAsync(user.Id, session, ct);
+                scansDeleted = true;
+            }, cancellationToken);
+        }
+        catch (Exception ex)
         {
-            _logger.LogWarning(
-                "The soft-delete of user {UserId} could not be completed on a MongoDB deployment without transaction support. " +
-                "The dependent documents were already removed - please verify the data of this user manually.",
-                user.Id);
+            // The transaction (if there was one) was rolled back by the driver, so
+            // nothing was changed. On a standalone server the writes that already
+            // happened must be undone.
+            await CompensateSoftDeleteAsync(
+                user.Id, deletedAt, userMarked, documentsQuarantined, scansDeleted, ex, cancellationToken);
+
+            throw;
         }
 
+        // The audit entry is written after the data change, so it documents a state that
+        // really exists. It contains no personal data - only the id of the record.
+        await _auditLog.WriteAsync(new AuditLogEntry
+        {
+            Action = "Delete",
+            EntityType = "User",
+            EntityId = user.Id,
+            ActorId = _currentActor.Id,
+            ActorRole = _currentActor.Role,
+            OccurredAt = deletedAt,
+            Detail = $"Soft-delete. {documents.Count} identity document(s) quarantined."
+        }, cancellationToken);
+
         // Best-effort asset cleanup. Failures are logged but do not fail the operation (BR-05).
+        // The images are deleted AFTER the database change: the database is the source
+        // of truth, and an image that survives is recoverable while a database row that
+        // is gone is not.
         foreach (var publicId in imagePublicIds)
         {
             try
@@ -280,7 +386,138 @@ public class UserService : IUserService
             }
         }
 
-        return userDeleted;
+        return userMarked;
+    }
+
+    /// <summary>
+    /// Undoes a partially applied soft-delete. It runs only on a deployment without
+    /// transaction support - with a transaction the driver has already rolled back.
+    ///
+    /// <para>
+    /// The steps are undone in the reverse order of the forward path, so that the data
+    /// is consistent at every moment of the compensation too.
+    /// </para>
+    /// </summary>
+    private async Task CompensateSoftDeleteAsync(
+        Guid userId,
+        DateTime deletedAt,
+        bool userMarked,
+        bool documentsQuarantined,
+        bool scansDeleted,
+        Exception cause,
+        CancellationToken cancellationToken)
+    {
+        if (!userMarked && !documentsQuarantined && !scansDeleted)
+        {
+            // Nothing was written - there is nothing to undo.
+            return;
+        }
+
+        _logger.LogError(cause,
+            "The soft-delete of user {UserId} failed on a MongoDB deployment without transaction support. " +
+            "The partial change is being undone.",
+            userId);
+
+        // The OCR scans are gone for good - there is no cheap way to restore them, and
+        // they are a by-product. Their loss is logged.
+        if (scansDeleted)
+        {
+            _logger.LogWarning(
+                "The OCR scan history of user {UserId} was removed by the failed soft-delete and could not be restored.",
+                userId);
+        }
+
+        try
+        {
+            if (documentsQuarantined)
+            {
+                var restored = await _quarantine.RestoreByUserAsync(userId, session: null, cancellationToken);
+                _logger.LogInformation("{Count} identity document(s) of user {UserId} were restored.", restored, userId);
+            }
+
+            if (userMarked)
+            {
+                await _users.RestoreAsync(userId, deletedAt, session: null, cancellationToken);
+                _logger.LogInformation("User {UserId} was restored to the active state.", userId);
+            }
+        }
+        catch (Exception compensationError)
+        {
+            // The compensation itself failed. This is the worst case: the data is in an
+            // intermediate state and a human has to look at it. The message names the
+            // exact records so that the operator can act.
+            _logger.LogCritical(compensationError,
+                "The COMPENSATION of the failed soft-delete of user {UserId} failed as well. " +
+                "The record is in an intermediate state: isDeleted={IsDeleted}, documents quarantined={Quarantined}. " +
+                "Restore them by hand: set isDeleted=false on the user and move the documents of user {UserId} " +
+                "out of the '{Collection}' collection.",
+                userId, userMarked, documentsQuarantined,
+                MongoDbContext.DeletedIdentityDocumentsCollection);
+        }
+    }
+
+    // ---------- API-06 Restore (Phase 2) ----------
+
+    /// <summary>
+    /// Restores a soft-deleted user. The user becomes active again and the identity
+    /// documents that were quarantined by the soft-delete are put back.
+    ///
+    /// <para>
+    /// This is the counterpart of the soft-delete and it exists because the soft-delete
+    /// is now <b>reversible</b>: the dependents are moved to the quarantine instead of
+    /// being destroyed. Before Phase 2 a deleted person was gone for good - there was
+    /// nothing left to restore.
+    /// </para>
+    ///
+    /// <para>
+    /// The OCR scan history is NOT restored: it was removed by the soft-delete and the
+    /// raw OCR results are not worth keeping beyond their retention period.
+    /// </para>
+    /// </summary>
+    public async Task<bool> RestoreAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var user = await _users.GetByIdAsync(id, includeDeleted: true, cancellationToken);
+
+        if (user is null || !user.IsDeleted)
+        {
+            return false;
+        }
+
+        var restoredAt = _time.GetUtcNow().UtcDateTime;
+
+        var userRestored = false;
+        var documentsRestored = 0;
+
+        await _transactions.ExecuteAsync(async (session, ct) =>
+        {
+            // STEP 1 - the documents go back first. The user stays invisible until the
+            // data is complete, so a failure in the middle does not expose a person
+            // whose CCCD is missing.
+            documentsRestored = await _quarantine.RestoreByUserAsync(id, session, ct);
+
+            // STEP 2 - the user becomes visible.
+            userRestored = await _users.RestoreAsync(id, restoredAt, session, ct);
+        }, cancellationToken);
+
+        if (!userRestored)
+        {
+            // The user was restored by nobody - the operation is a no-op.
+            return false;
+        }
+
+        await _auditLog.WriteAsync(new AuditLogEntry
+        {
+            Action = "Restore",
+            EntityType = "User",
+            EntityId = id,
+            ActorId = _currentActor.Id,
+            ActorRole = _currentActor.Role,
+            OccurredAt = restoredAt,
+            Detail = $"Restored. {documentsRestored} identity document(s) recovered.",
+            CorrelationId = _currentActor.CorrelationId
+        }, cancellationToken);
+
+        return true;
     }
 
     // ---------- Helpers ----------

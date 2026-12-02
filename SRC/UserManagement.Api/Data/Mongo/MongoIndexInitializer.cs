@@ -64,6 +64,7 @@ public sealed class MongoIndexInitializer
         await EnsureIdentityDocumentIndexesAsync(report, cancellationToken);
         await EnsureOcrIndexesAsync(report, cancellationToken);
         await EnsureAccountIndexesAsync(report, cancellationToken);
+        await EnsurePhase2IndexesAsync(report, cancellationToken);
 
         if (!report.IsReady)
         {
@@ -253,6 +254,46 @@ public sealed class MongoIndexInitializer
     }
 
     /// <summary>
+    /// The indexes of the Phase 2 collections: the audit trail and the quarantine.
+    /// </summary>
+    private async Task EnsurePhase2IndexesAsync(IndexHealthReport report, CancellationToken cancellationToken)
+    {
+        var auditLogs = _context.GetCollection<AuditLogDocument>();
+
+        // IX_AuditLogs_EntityType_EntityId_OccurredAt - "what happened to this record?".
+        await CreateAsync(report, auditLogs, new CreateIndexModel<AuditLogDocument>(
+            Builders<AuditLogDocument>.IndexKeys
+                .Ascending(a => a.EntityType)
+                .Ascending(a => a.EntityId)
+                .Descending(a => a.OccurredAt),
+            new CreateIndexOptions { Name = "IX_AuditLogs_EntityType_EntityId_OccurredAt" }), required: false, cancellationToken);
+
+        // IX_AuditLogs_ActorId_OccurredAt - "what did this admin do?".
+        await CreateAsync(report, auditLogs, new CreateIndexModel<AuditLogDocument>(
+            Builders<AuditLogDocument>.IndexKeys
+                .Ascending(a => a.ActorId)
+                .Descending(a => a.OccurredAt),
+            new CreateIndexOptions { Name = "IX_AuditLogs_ActorId_OccurredAt" }), required: false, cancellationToken);
+
+        // IX_AuditLogs_OccurredAt - the retention job (the trail is pruned after N days).
+        await CreateAsync(report, auditLogs, new CreateIndexModel<AuditLogDocument>(
+            Builders<AuditLogDocument>.IndexKeys.Ascending(a => a.OccurredAt),
+            new CreateIndexOptions { Name = "IX_AuditLogs_OccurredAt" }), required: false, cancellationToken);
+
+        var quarantine = _context.GetCollection<DeletedIdentityDocumentDocument>();
+
+        // IX_DeletedIdentityDocuments_UserId - the restore path and the per-user listing.
+        await CreateAsync(report, quarantine, new CreateIndexModel<DeletedIdentityDocumentDocument>(
+            Builders<DeletedIdentityDocumentDocument>.IndexKeys.Ascending(d => d.UserId),
+            new CreateIndexOptions { Name = "IX_DeletedIdentityDocuments_UserId" }), required: false, cancellationToken);
+
+        // IX_DeletedIdentityDocuments_DeletedAt - the retention job of the quarantine.
+        await CreateAsync(report, quarantine, new CreateIndexModel<DeletedIdentityDocumentDocument>(
+            Builders<DeletedIdentityDocumentDocument>.IndexKeys.Ascending(d => d.DeletedAt),
+            new CreateIndexOptions { Name = "IX_DeletedIdentityDocuments_DeletedAt" }), required: false, cancellationToken);
+    }
+
+    /// <summary>
     /// Creates one index and classifies the outcome. A REQUIRED index that fails is
     /// recorded as "missing" as well, so the readiness probe reports it.
     /// </summary>
@@ -280,6 +321,24 @@ public sealed class MongoIndexInitializer
                 report.MarkMissingRequired(model.Options.Name!);
                 report.MarkFailedRequired(model.Options.Name!, ex.Message);
                 _logger.LogError(message);
+            }
+            else
+            {
+                report.MarkFailedOptional(model.Options.Name!, ex.Message);
+                _logger.LogWarning(message);
+            }
+        }
+        catch (MongoCommandException ex) when (ex.Code == 11000 || ex.Code == 11001)
+        {
+            // 11000 = DuplicateKey. The collection already contains the duplicates that
+            // the unique index would forbid. The index CANNOT be created and the
+            // business rule stays unenforced.
+            var message = $"The index '{model.Options.Name}' cannot be created because the collection contains duplicates: {ex.Message}";
+            if (required)
+            {
+                report.MarkMissingRequired(model.Options.Name!);
+                report.MarkFailedRequired(model.Options.Name!, ex.Message);
+                _logger.LogError(message + " Resolve the duplicates first - see docs/PHASE-2-DATABASE.md.");
             }
             else
             {

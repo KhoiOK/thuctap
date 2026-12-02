@@ -3,7 +3,7 @@
 Repository: `KhoiOK/thuctap` — User Management + CCCD OCR
 Phase date: 2026-12-02
 Findings addressed: **P0-01, P0-02, P0-05, P1-05, P1-06**
-Test status: **347 / 347 pass** (235 API + 112 Web)
+Test status: **366 / 366 pass** (254 API + 112 Web) — after Phase 2
 
 ---
 

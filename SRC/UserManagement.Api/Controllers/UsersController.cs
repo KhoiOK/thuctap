@@ -155,4 +155,26 @@ public class UsersController : AppControllerBase
         }
         return NoContent();
     }
+
+    // API-06 (Phase 2)
+    //
+    // The restore of a soft-deleted person. It is an ADMIN operation, because the
+    // soft-delete is an ADMIN operation too.
+    //
+    // The restore works because the soft-delete is now reversible: the identity
+    // documents of the deleted person are quarantined instead of being destroyed, and
+    // this endpoint puts them back.
+    [HttpPost("{id:guid}/restore")]
+    [Authorize(Policy = AppPolicies.AdminOnly)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Restore(Guid id, CancellationToken cancellationToken)
+    {
+        var ok = await _users.RestoreAsync(id, cancellationToken);
+        if (!ok)
+        {
+            throw new NotFoundException("Người dùng không tồn tại hoặc chưa bị xóa.");
+        }
+        return NoContent();
+    }
 }

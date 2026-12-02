@@ -168,6 +168,15 @@ builder.Services.AddScoped<IIdentityDocumentRepository, IdentityDocumentReposito
 builder.Services.AddScoped<IOcrExtractionResultRepository, OcrExtractionResultRepository>();
 builder.Services.AddScoped<IAccountRepository, AccountRepository>();
 
+// Phase 2 - the durable audit trail and the quarantine of the soft-deleted dependents.
+builder.Services.AddScoped<IAuditLogRepository, AuditLogRepository>();
+builder.Services.AddScoped<IDeletedIdentityDocumentRepository, DeletedIdentityDocumentRepository>();
+
+// Phase 2 - the identity of the caller of the current request. The accessor is
+// scoped because it reads the claims of the request that is being handled.
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<ICurrentActorAccessor, CurrentActorAccessor>();
+
 // Domain services
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IUserService, UserService>();

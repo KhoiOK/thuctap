@@ -177,6 +177,13 @@ reconciliation job that finds users in the intermediate state.
 **Acceptance:** an injected failure between step 2 and step 3 leaves no user without documents
 and no lost data; the operation can be retried to completion.
 
+**Resolution (Phase 2):** the order was inverted — the user is marked as deleted **first**, then
+the dependents are **moved to a quarantine** (`deletedIdentityDocuments`, a byte-exact copy)
+instead of being destroyed, then the OCR scans are removed. A real compensation
+(`CompensateSoftDeleteAsync`) undoes a partial change on a deployment without transaction
+support, and the restore path (`POST /api/v1/users/{id}/restore`) makes the whole operation
+reversible. See `docs/PHASE-2-DATABASE.md` §2.
+
 ---
 
 ### P0-04 — Index creation failures are swallowed and the app serves traffic anyway
@@ -209,6 +216,11 @@ reported with a remediation script before the unique index can be created.
 **Acceptance:** with a required index missing, readiness reports `not ready` and the deployment
 platform refuses traffic; a duplicate-prevention test proves concurrent inserts cannot create
 two users with the same e-mail.
+
+**Resolution (Phase 2):** `IndexHealthReport` classifies the indexes as required vs optional, a
+failed required index makes `/health/ready` answer 503, and the duplicate-key error (`11000`)
+is handled explicitly with the remediation query documented in
+`docs/PHASE-2-DATABASE.md` §8.1. See §5 of that document.
 
 ---
 
@@ -313,6 +325,11 @@ outside, which indexes exist.
 
 **Proposed fix:** wrap each index creation, classify, and expose the resulting index set on the
 readiness endpoint.
+
+**Resolution (Phase 2):** every index creation is wrapped individually, the outcome is
+classified as required / optional, and the result is exposed through `IndexHealthReport` on
+`/health/ready` (which answers 503 when a required index is missing). See
+`docs/PHASE-2-DATABASE.md` §5.
 
 ---
 
@@ -469,6 +486,13 @@ port kept the same semantics and inherited the same limitation.
 **Proposed fix (Phase 2):** store a normalized `keywordSearch` token array (already-tokenized
 lowercase, diacritic-free) and query it with an exact-match `$all`/`$in`, which is indexable.
 Keep the regex path as a fallback for partial-word search.
+
+**Resolution (Phase 2, partial):** the keyword is now **tokenized** and every token must match
+somewhere in the record, in any order and possibly in a different field — the search behaves
+the way a user expects. The regex path is kept (it is the fallback for a partial-word search),
+so the collection scan remains: the token-array index is carried to the Phase 9 roadmap. The
+list query also gained a **projection**, so the scan transfers only the fields the list view
+needs. See `docs/PHASE-2-DATABASE.md` §6.
 
 ---
 

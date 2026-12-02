@@ -43,6 +43,16 @@ public sealed class MongoDbContext : IMongoDbContext
     /// <summary>Name of the collection holding the hashed refresh tokens.</summary>
     public const string RefreshTokensCollection = "refreshTokens";
 
+    /// <summary>Name of the collection holding the durable audit trail (Phase 2).</summary>
+    public const string AuditLogsCollection = "auditLogs";
+
+    /// <summary>
+    /// Name of the collection holding the identity documents that were quarantined by a
+    /// soft-delete. They are moved here (not destroyed) so that the operation is
+    /// reversible (Phase 2).
+    /// </summary>
+    public const string DeletedIdentityDocumentsCollection = "deletedIdentityDocuments";
+
     private readonly IMongoDatabase _database;
 
     public MongoDbContext(IMongoClient client, MongoDbOptions options)
@@ -73,6 +83,8 @@ public sealed class MongoDbContext : IMongoDbContext
         var t when t == typeof(Documents.OcrExtractionResultDocument) => OcrExtractionResultsCollection,
         var t when t == typeof(Auth.AccountDocument) => AccountsCollection,
         var t when t == typeof(Auth.RefreshTokenDocument) => RefreshTokensCollection,
+        var t when t == typeof(Documents.AuditLogDocument) => AuditLogsCollection,
+        var t when t == typeof(Documents.DeletedIdentityDocumentDocument) => DeletedIdentityDocumentsCollection,
         _ => throw new InvalidOperationException($"No MongoDB collection is mapped for {typeof(TDocument).Name}.")
     };
 }

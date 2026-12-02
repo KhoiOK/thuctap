@@ -21,4 +21,11 @@ public interface IUserService
     /// Returns <c>true</c> if the user existed and was active; <c>false</c> otherwise.
     /// </summary>
     Task<bool> SoftDeleteAsync(Guid id, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Restores a soft-deleted user (Phase 2). The user becomes active again and the
+    /// identity documents that were quarantined by the soft-delete are put back.
+    /// Returns <c>false</c> when the user does not exist or was not soft-deleted.
+    /// </summary>
+    Task<bool> RestoreAsync(Guid id, CancellationToken cancellationToken);
 }

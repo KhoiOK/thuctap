@@ -1,4 +1,7 @@
 using System.Globalization;
+using MongoDB.Bson;
+using MongoDB.Bson.IO;
+using MongoDB.Bson.Serialization;
 using UserManagement.Api.Data.Mongo.Documents;
 using UserManagement.Api.Entities;
 
@@ -131,6 +134,27 @@ public static class MongoMappings
         CreatedAt = document.CreatedAt,
         UpdatedAt = document.UpdatedAt
     };
+
+    /// <summary>
+    /// Serializes a document to its raw BSON representation.
+    ///
+    /// <para>
+    /// It is used by the quarantine (Phase 2): the identity documents of a soft-deleted
+    /// user are copied into the quarantine in their exact original shape, so that a
+    /// restore is a plain insert and nothing can be lost in the round-trip.
+    /// </para>
+    /// </summary>
+    public static BsonDocument ToRawBson<TDocument>(this TDocument document)
+        where TDocument : class
+    {
+        // The driver's own "ToBsonDocument" extension has the same name as a method of
+        // this class, so the writer is used directly - otherwise the compiler would
+        // bind to THIS method and recurse forever.
+        var result = new BsonDocument();
+        using var writer = new BsonDocumentWriter(result);
+        BsonSerializer.Serialize(writer, document);
+        return result;
+    }
 
     // ---------- OcrExtractionResult ----------
 

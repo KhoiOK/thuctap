@@ -90,10 +90,18 @@ internal static class TestApiHostBuilder
         builder.Services.AddScoped<IOcrExtractionResultRepository, OcrExtractionResultRepository>();
         builder.Services.AddScoped<IAccountRepository, AccountRepository>();
 
+        // Phase 2 - the durable audit trail and the quarantine of the soft-deleted
+        // dependents. They are part of UserService's constructor, so they must be
+        // registered here as well.
+        builder.Services.AddScoped<IAuditLogRepository, AuditLogRepository>();
+        builder.Services.AddScoped<IDeletedIdentityDocumentRepository, DeletedIdentityDocumentRepository>();
+
         builder.Services.AddScoped<IUserService, UserService>();
         builder.Services.AddScoped<IIdentityDocumentService, IdentityDocumentService>();
         builder.Services.AddScoped<IOcrService, OcrService>();
         builder.Services.AddHttpContextAccessor();
+        // Phase 2 - the identity of the caller of the current request.
+        builder.Services.AddScoped<ICurrentActorAccessor, CurrentActorAccessor>();
         builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
         builder.Services.AddProblemDetails();
         builder.Services.AddScoped<ModelStateValidationFilter>();

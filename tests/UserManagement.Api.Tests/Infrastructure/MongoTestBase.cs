@@ -34,6 +34,10 @@ public abstract class MongoTestBase : IAsyncLifetime
 
     protected IOcrExtractionResultRepository Scans { get; private set; } = null!;
 
+    protected IDeletedIdentityDocumentRepository Quarantine { get; private set; } = null!;
+
+    protected IAuditLogRepository AuditLogs { get; private set; } = null!;
+
     public virtual async Task InitializeAsync()
     {
         var settings = MongoClientSettings.FromConnectionString(MongoConnectionString);
@@ -46,6 +50,9 @@ public abstract class MongoTestBase : IAsyncLifetime
         Users = new UserRepository(Context);
         Documents = new IdentityDocumentRepository(Context);
         Scans = new OcrExtractionResultRepository(Context);
+        Quarantine = new DeletedIdentityDocumentRepository(
+            Context, NullLogger<DeletedIdentityDocumentRepository>.Instance);
+        AuditLogs = new AuditLogRepository(Context, NullLogger<AuditLogRepository>.Instance);
 
         // The indexes are what enforce the uniqueness rules - they must exist in the
         // tests too, otherwise the constraint tests would prove nothing.

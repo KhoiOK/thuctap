@@ -110,6 +110,27 @@ public sealed class UserRepository : IUserRepository
         return result.ModifiedCount > 0;
     }
 
+    /// <summary>
+    /// Undoes a soft-delete: the user becomes visible again and the "deletedAt" stamp is
+    /// cleared (Phase 2). It is the counterpart of <see cref="SoftDeleteAsync"/> and is
+    /// used by the compensation of a failed soft-delete.
+    /// </summary>
+    public async Task<bool> RestoreAsync(Guid id, DateTime deletedAtUtc, IClientSessionHandle? session = null, CancellationToken cancellationToken = default)
+    {
+        var filter = Builders<UserDocument>.Filter.Eq(u => u.Id, id);
+
+        var update = Builders<UserDocument>.Update
+            .Set(u => u.IsDeleted, false)
+            .Set(u => u.DeletedAt, null)
+            .Set(u => u.UpdatedAt, MongoMappings.ToUtc(deletedAtUtc));
+
+        var result = session is not null
+            ? await _users.UpdateOneAsync(session, filter, update, cancellationToken: cancellationToken)
+            : await _users.UpdateOneAsync(filter, update, cancellationToken: cancellationToken);
+
+        return result.ModifiedCount > 0;
+    }
+
     public async Task<(IReadOnlyList<User> Items, long TotalItems)> GetPagedAsync(
         string? keyword,
         string sortBy,
@@ -149,11 +170,25 @@ public sealed class UserRepository : IUserRepository
 
         var sort = BuildSort(sortBy, sortOrder);
 
+        // PHASE 2 - the projection. The list view does NOT need the date of birth, the
+        // address, the search name, the soft-delete flag or the timestamps - it needs
+        // the id, the name, the e-mail, the phone, the gender and the creation date.
+        // Without the projection the driver transfers (and deserializes) every field of
+        // every row of the page, including the fields that are then thrown away.
+        var projection = Builders<UserDocument>.Projection
+            .Include(u => u.Id)
+            .Include(u => u.FullName)
+            .Include(u => u.Email)
+            .Include(u => u.PhoneNumber)
+            .Include(u => u.Gender)
+            .Include(u => u.CreatedAt);
+
         var documents = await _users
             .Find(filter)
             .Sort(sort)
             .Skip((page - 1) * pageSize)
             .Limit(pageSize)
+            .Project<UserDocument>(projection)
             .ToListAsync(cancellationToken);
 
         var items = documents.Select(d => d.ToEntity()).ToList();
@@ -173,6 +208,16 @@ public sealed class UserRepository : IUserRepository
     /// the MongoDB equivalent is a case-insensitive regular expression. The keyword is
     /// escaped so that a search term containing regex meta-characters is matched
     /// literally (the SQL LIKE did the same).
+    ///
+    /// <para>
+    /// <b>PHASE 2 - tokenization.</b> The old implementation matched the WHOLE keyword
+    /// as one substring, so "Nguyễn Văn" did not find "Nguyễn Văn A" (the substring
+    /// "nguyen van" is in "nguyen van a", so it did match) but "Văn Nguyễn" did not find
+    /// "Nguyễn Văn" at all - the words were in the wrong order. The keyword is now
+    /// split into tokens and EVERY token must match somewhere in the record, in any
+    /// order and possibly in a different field ("Van" can come from the name and
+    /// "0912" from the phone number). That is what a user expects from a search box.
+    /// </para>
     /// </summary>
     private static FilterDefinition<UserDocument> BuildKeywordFilter(string keyword)
     {
@@ -180,24 +225,66 @@ public sealed class UserRepository : IUserRepository
         // The name column is already stored in that form, and the e-mail / phone
         // columns are ASCII-only so the transformation does not change them.
         var norm = RemoveDiacritics(keyword.ToLowerInvariant());
-        var pattern = new BsonRegularExpression(Regex.Escape(norm), "i");
 
         var phoneCandidates = PhoneSearchCandidates(keyword);
 
-        var or = new List<FilterDefinition<UserDocument>>
-        {
-            Builders<UserDocument>.Filter.Regex(u => u.FullNameSearch, pattern),
-            Builders<UserDocument>.Filter.Regex(u => u.Email, pattern),
-            Builders<UserDocument>.Filter.Regex(u => u.PhoneNumber, pattern)
-        };
+        // A single token keeps the exact behaviour of the old implementation: the
+        // whole token must appear somewhere in the record.
+        var tokens = Tokenize(norm);
 
-        if (phoneCandidates.Count > 0)
+        if (tokens.Count == 0)
         {
-            // Exact match on the local form (e.g. "+84912345678" -> "0912345678").
-            or.Add(Builders<UserDocument>.Filter.In(u => u.PhoneNumber, phoneCandidates));
+            // The keyword consists only of separators - it matches everything.
+            return Builders<UserDocument>.Filter.Empty;
         }
 
-        return Builders<UserDocument>.Filter.Or(or);
+        var and = new List<FilterDefinition<UserDocument>>();
+
+        foreach (var token in tokens)
+        {
+            var pattern = new BsonRegularExpression(Regex.Escape(token), "i");
+
+            var or = new List<FilterDefinition<UserDocument>>
+            {
+                Builders<UserDocument>.Filter.Regex(u => u.FullNameSearch, pattern),
+                Builders<UserDocument>.Filter.Regex(u => u.Email, pattern),
+                Builders<UserDocument>.Filter.Regex(u => u.PhoneNumber, pattern)
+            };
+
+            // The exact match on the local phone form is added to EVERY token, because
+            // the token may be the phone number in its international form.
+            if (phoneCandidates.Count > 0)
+            {
+                or.Add(Builders<UserDocument>.Filter.In(u => u.PhoneNumber, phoneCandidates));
+            }
+
+            and.Add(Builders<UserDocument>.Filter.Or(or));
+        }
+
+        return Builders<UserDocument>.Filter.And(and);
+    }
+
+    /// <summary>
+    /// Splits a normalized keyword into the tokens that must ALL match. The
+    /// separators are the whitespace and the punctuation that is common in a search
+    /// box. A token that is shorter than two characters is dropped - a single
+    /// character would match almost everything and would only slow the query down.
+    /// </summary>
+    private static List<string> Tokenize(string normalizedKeyword)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedKeyword))
+        {
+            return new List<string>();
+        }
+
+        var separators = new[] { ' ', '\t', '\r', '\n', ',', ';', '.', '-', '_', '/', '\\', '@', '+', '(', ')', '[', ']' };
+
+        return normalizedKeyword
+            .Split(separators, StringSplitOptions.RemoveEmptyEntries)
+            .Select(t => t.Trim())
+            .Where(t => t.Length >= 2)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
     }
 
     /// <summary>
