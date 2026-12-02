@@ -41,9 +41,31 @@ public interface IPaddleOcrClient
         string documentType,
         CancellationToken cancellationToken);
 
-    /// <summary>Checks whether the OCR service is up.</summary>
+    /// <summary>
+    /// Checks whether the OCR service is up AND ready to run an inference.
+    /// </summary>
+    /// <remarks>
+    /// The service separates liveness ("the process answers") from readiness ("the model
+    /// is loaded"). The readiness probe is the one that matters here: a service whose
+    /// model is still loading would answer every scan request with a multi-second wait
+    /// for the model load, so it must be reported as unhealthy.
+    /// </remarks>
     Task<bool> IsHealthyAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns the operational state of the OCR service for the health endpoint:
+    /// whether it is ready, and the reason when it is not.
+    /// </summary>
+    Task<OcrServiceHealth> GetHealthAsync(CancellationToken cancellationToken);
 }
+
+/// <summary>
+/// The health of the OCR service, as reported by its readiness probe.
+/// </summary>
+/// <param name="IsReady">True when the model is loaded and the engine can run an inference.</param>
+/// <param name="State">The lifecycle state of the engine ("ready", "loading", "failed", ...).</param>
+/// <param name="Reason">Why the service is not ready, when it is not.</param>
+public record OcrServiceHealth(bool IsReady, string State, string? Reason);
 
 public class PaddleOcrClient : IPaddleOcrClient
 {
@@ -127,6 +149,23 @@ public class PaddleOcrClient : IPaddleOcrClient
                 throw new OcrUnreadableException(message);
             }
 
+            if (response.StatusCode == HttpStatusCode.RequestEntityTooLarge)
+            {
+                // The OCR service rejected the upload: too large, or too many pixels.
+                // The message names the limit, so the user knows what to change.
+                var message = TryReadError(body)
+                    ?? "Ảnh tải lên quá lới. Vui lòng chụp lại với kích thước nhờ hơn.";
+                throw new OcrUnreadableException(message);
+            }
+
+            if (response.StatusCode == HttpStatusCode.UnsupportedMediaType)
+            {
+                // The file is not a real image, whatever the client declared.
+                var message = TryReadError(body)
+                    ?? "Tệp tải lên không phải là ảnh hợp lệ.";
+                throw new OcrUnreadableException(message);
+            }
+
             if ((int)response.StatusCode >= 500)
             {
                 // 503 means the engine is saturated (the backpressure), not that
@@ -175,22 +214,70 @@ public class PaddleOcrClient : IPaddleOcrClient
 
     public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken)
     {
+        var health = await GetHealthAsync(cancellationToken);
+        return health.IsReady;
+    }
+
+    public async Task<OcrServiceHealth> GetHealthAsync(CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(_options.BaseUrl))
         {
-            return false;
+            return new OcrServiceHealth(false, "not_configured", "Dịch vụ quét tự động chưa được cấu hình.");
         }
 
         try
         {
+            // The READINESS probe, not the legacy `/health`: the service answers 503
+            // until the model is loaded, and a service that is still loading must not
+            // be reported as healthy.
             using var response = await _http.GetAsync(
-                $"{_options.BaseUrl.TrimEnd('/')}/health",
+                $"{_options.BaseUrl.TrimEnd('/')}/health/ready",
                 cancellationToken);
-            return response.IsSuccessStatusCode;
+
+            if (response.IsSuccessStatusCode)
+            {
+                return new OcrServiceHealth(true, "ready", null);
+            }
+
+            // The service is up but not ready - read the reason, it names the state.
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var state = TryReadString(body, "state") ?? "not_ready";
+            var reason = TryReadString(body, "reason")
+                ?? "Dịch vụ quét tự động chưa sẵn sàng.";
+            return new OcrServiceHealth(false, state, reason);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            return false;
+            return new OcrServiceHealth(false, "unreachable", "Không thể kết nối tới dịch vụ quét tự động.");
         }
+    }
+
+    /// <summary>
+    /// Reads a string property from a JSON body. Returns null when the body is not
+    /// JSON or when the property is missing.
+    /// </summary>
+    private static string? TryReadString(string body, string property)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty(property, out var value)
+                && value.ValueKind == JsonValueKind.String)
+            {
+                return value.GetString();
+            }
+        }
+        catch (JsonException)
+        {
+            // Not JSON - fall through and return null.
+        }
+
+        return null;
     }
 
     private static string? TryReadError(string body)

@@ -349,6 +349,13 @@ an operator would look, and there is no metric that exposes the current depth.
 **Proposed fix (Phase 3):** expose queue depth / in-flight count on the metrics endpoint and
 document the RAM cost per queued request.
 
+**Resolution (Phase 3):** the engine worker now exposes `queue_depth`, `in_flight` and
+`queue_capacity`, and the `/metrics` endpoint reports them as gauges that are **read from the
+engine at scrape time** (a copy would drift out of sync). The RAM cost per queued request
+(~72 MB per side: the decoded grayscale plane + the CLAHE output + the denoised plane + the
+BGR buffer) is documented in `docs/PHASE-3-OCR-OPTIMIZATION.md` §2.3, and the limit is set in
+`.env.example`. See §7 of that document.
+
 ---
 
 ### P1-05 — There is no rate limiting anywhere
@@ -403,6 +410,14 @@ load).
 **Proposed fix (Phase 3):** add `/health/live` (process is up) and `/health/ready` (model
 loaded, engine thread alive, queue not saturated), and make the container healthcheck use
 `/health/ready`.
+
+**Resolution (Phase 3):** the probes are separated — `/health/live` always answers 200 (the
+process can answer), `/health/ready` answers **503 until the model is loaded and the engine
+thread is alive**, and `/health/model` reports the diagnostic state without gating. The
+`HEALTHCHECK` of the Dockerfile now asks `/health/ready`. On the .NET side,
+`PaddleOcrClient.IsHealthyAsync()` asks the readiness probe, and `/health/ready` of the API
+reports the state of the OCR service (without gating on it — the OCR is an optional
+feature). See §6 of `docs/PHASE-3-OCR-OPTIMIZATION.md`.
 
 ---
 
@@ -466,6 +481,12 @@ threshold (1600) is a magic number that has not been swept against the golden se
 
 **Proposed fix (Phase 3):** sweep the resize threshold on the golden set and record the
 accuracy/latency curve, exactly as `experiment_preprocessing.py` already does for the filters.
+
+**Resolution (Phase 3, deferred):** the threshold was **left at 1600 px on purpose**. The
+denoise cost is proportional to the pixel count, so lowering the threshold would trade
+accuracy for speed — and `promts.md` explicitly forbids reducing the resolution without a
+measured justification. The sweep is carried to the follow-up list in
+`docs/PHASE-3-OCR-OPTIMIZATION.md` §13.
 
 ---
 
@@ -574,6 +595,12 @@ so a slow scan cannot be correlated across the two services.
 **Proposed fix (Phase 8):** propagate `X-Request-Id` from the API to the OCR service, log it
 with every line, and expose a `/metrics` endpoint (Prometheus text format) with request
 duration, stage durations, queue depth and error rate.
+
+**Resolution (Phase 3, partial):** the `/metrics` endpoint now exists and exposes the request
+duration, the stage durations, the queue depth, the in-flight count, the engine state, the
+upload sizes and the error rate (`services/paddleocr/app/metrics.py`). The **trace context is
+not yet propagated** — that part stays with Phase 8, which owns the observability stack. See
+§7 of `docs/PHASE-3-OCR-OPTIMIZATION.md`.
 
 ---
 

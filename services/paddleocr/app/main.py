@@ -15,10 +15,33 @@ import time
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+
+try:  # pragma: no cover - the import style depends on how the app is started
+    from .metrics import (
+        IMAGE_BYTES,
+        REGISTRY,
+        REQUEST_DURATION,
+        REQUEST_FAILURES,
+        REQUESTS,
+        STAGE_DURATION,
+        Timer,
+    )
+    from .upload_guard import MAX_UPLOAD_BYTES, UploadRejected, validate_upload
+except ImportError:  # pragma: no cover
+    from app.metrics import (
+        IMAGE_BYTES,
+        REGISTRY,
+        REQUEST_DURATION,
+        REQUEST_FAILURES,
+        REQUESTS,
+        STAGE_DURATION,
+        Timer,
+    )
+    from app.upload_guard import MAX_UPLOAD_BYTES, UploadRejected, validate_upload
 
 logger = logging.getLogger("paddleocr")
 logging.basicConfig(level=logging.INFO)
@@ -182,6 +205,15 @@ class _EngineWorker:
         # A bounded queue: `maxsize` pending requests, not counting the one that
         # is being processed right now.
         self._requests: "queue.Queue" = queue.Queue(maxsize=MAX_PENDING_REQUESTS)
+        # How many requests are being inferred RIGHT NOW. The engine runs one
+        # request at a time, so this is 0 or 1 - but it is tracked explicitly so
+        # that the readiness probe and the metrics can report the real load.
+        self._in_flight = 0
+        self._in_flight_lock = threading.Lock()
+        # The state of the engine: "loading" -> "ready" -> "failed". The
+        # readiness probe reports 503 for anything but "ready".
+        self._state = "loading"
+        self._state_error: Optional[str] = None
         self._ready = threading.Event()
         self._error: Optional[BaseException] = None
         self._thread = threading.Thread(
@@ -196,9 +228,12 @@ class _EngineWorker:
             self._engine = _create_engine()
         except BaseException as exc:  # noqa: BLE001
             self._error = exc
+            self._state = "failed"
+            self._state_error = f"{type(exc).__name__}: {exc}"
             self._ready.set()
             return
 
+        self._state = "ready"
         self._ready.set()
 
         while True:
@@ -206,16 +241,51 @@ class _EngineWorker:
             if item is None:
                 return
             image, done, finished = item
+            with self._in_flight_lock:
+                self._in_flight += 1
             try:
                 done[0] = (list(self._engine.predict(image)), None)
             except Exception as exc:  # noqa: BLE001
                 done[0] = (None, exc)
             finally:
+                with self._in_flight_lock:
+                    self._in_flight -= 1
                 finished.set()
             # The image is released as soon as the prediction is over - a queued
             # request must not keep its pixels alive.
             del image
             self._requests.task_done()
+
+    @property
+    def state(self) -> str:
+        """The lifecycle state of the engine: loading, ready or failed."""
+        return self._state
+
+    @property
+    def state_error(self) -> Optional[str]:
+        """The error that broke the engine, when the state is "failed"."""
+        return self._state_error
+
+    @property
+    def is_ready(self) -> bool:
+        """True when the model is loaded and the engine thread is alive."""
+        return self._state == "ready" and self._thread.is_alive()
+
+    @property
+    def queue_depth(self) -> int:
+        """How many requests are WAITING for the engine."""
+        return self._requests.qsize()
+
+    @property
+    def in_flight(self) -> int:
+        """How many requests are being inferred right now."""
+        with self._in_flight_lock:
+            return self._in_flight
+
+    @property
+    def queue_capacity(self) -> int:
+        """How many requests may wait before the service rejects new ones."""
+        return MAX_PENDING_REQUESTS
 
     def predict(self, image: "np.ndarray", timeout: Optional[float] = None):
         """Runs the prediction on the engine thread and waits for the result.
@@ -349,7 +419,15 @@ def get_engine_worker() -> _EngineWorker:
         with _engine_worker_lock:
             if _engine_worker is None:
                 logger.info("Loading the PaddleOCR model on the engine thread ...")
-                _engine_worker = _EngineWorker()
+                try:
+                    _engine_worker = _EngineWorker()
+                except BaseException:
+                    # A model that cannot be loaded must NOT be cached: the next
+                    # call has to retry, otherwise the service would stay broken
+                    # for the whole life of the process even after the weights
+                    # became available.
+                    _engine_worker = None
+                    raise
                 logger.info("The PaddleOCR model is ready.")
     return _engine_worker
 
@@ -369,6 +447,54 @@ def get_engine():
         _models_loaded = True
         logger.info("The PaddleOCR model is ready.")
     return _engine
+
+
+# ---------------------------------------------------------------------------
+# The operational gauges
+# ---------------------------------------------------------------------------
+#
+# The queue depth and the in-flight count are READ from the engine worker at
+# scrape time, instead of being copied into a second variable. A copy would
+# drift out of sync with the real queue, and a dashboard that lies about the
+# load is worse than no dashboard at all.
+#
+# `None` means "the engine does not exist yet" - the gauge then reports 0.
+
+def _queue_depth() -> float:
+    worker = _engine_worker
+    return float(worker.queue_depth) if worker is not None else 0.0
+
+
+def _in_flight() -> float:
+    worker = _engine_worker
+    return float(worker.in_flight) if worker is not None else 0.0
+
+
+def _engine_ready() -> float:
+    worker = _engine_worker
+    return 1.0 if (worker is not None and worker.is_ready) else 0.0
+
+
+REGISTRY.gauge(
+    "ocr_queue_depth",
+    "Number of OCR requests that are waiting for the engine.",
+    _queue_depth,
+)
+REGISTRY.gauge(
+    "ocr_queue_capacity",
+    "Maximum number of OCR requests that may wait for the engine.",
+    lambda: float(MAX_PENDING_REQUESTS),
+)
+REGISTRY.gauge(
+    "ocr_in_flight_requests",
+    "Number of OCR requests that are being inferred right now.",
+    _in_flight,
+)
+REGISTRY.gauge(
+    "ocr_engine_ready",
+    "1 when the OCR model is loaded and the engine thread is alive, 0 otherwise.",
+    _engine_ready,
+)
 
 
 def preprocess_image(raw: bytes) -> "np.ndarray":
@@ -1292,8 +1418,8 @@ def parse_mrz(lines: List[str], printed_number: str = "") -> Dict[str, str]:
 
 @app.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
-    # The models are loaded lazily on the engine thread. `modelsLoaded` reports
-    # whether the engine is ready - it stays False until the first OCR call.
+    # The legacy endpoint. It answers 200 as long as the PROCESS is alive, so it
+    # stays compatible with the existing container health check.
     #
     # The endpoint is ASYNC on purpose: a sync endpoint would be dispatched to
     # the thread pool, where it would queue up behind the OCR work. An async
@@ -1306,6 +1432,139 @@ async def health() -> HealthResponse:
     )
 
 
+@app.get("/health/live")
+async def health_live() -> JSONResponse:
+    """The LIVENESS probe: is the process still able to answer?
+
+    It never fails for a reason that a restart would fix anything about - not
+    for a saturated engine and not for a model that failed to load. A restart
+    would only lose the (already broken) model, so the orchestrator must keep
+    the container alive and the operator must look at the logs.
+
+    Answer: 200 as long as the event loop answers.
+    """
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ok",
+            "engine": ENGINE_VERSION,
+            "state": _engine_worker.state if _engine_worker is not None else "not_started",
+        },
+    )
+
+
+@app.get("/health/ready")
+async def health_ready() -> JSONResponse:
+    """The READINESS probe: is the service able to run an inference?
+
+    It answers 503 until the model is loaded and the engine thread is alive.
+    That is the whole point of the separation: a container orchestrator that
+    only looks at the HTTP status code must not route traffic to an instance
+    whose model is still loading - the first request would then have to wait
+    ~11 s for the model load.
+
+    The probe also reports the state of the engine, so an operator can tell
+    "still loading" from "broken" without reading the logs.
+    """
+    worker = _engine_worker
+
+    if worker is None:
+        # The warm-up thread has not created the worker yet.
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "engine": ENGINE_VERSION,
+                "state": "not_started",
+                "reason": "The OCR model has not been loaded yet.",
+            },
+        )
+
+    if not worker.is_ready:
+        reason = (
+            worker.state_error
+            if worker.state == "failed"
+            else "The OCR model is still loading."
+        )
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "engine": ENGINE_VERSION,
+                "state": worker.state,
+                "reason": reason,
+            },
+        )
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ready",
+            "engine": ENGINE_VERSION,
+            "state": worker.state,
+            "queueDepth": worker.queue_depth,
+            "queueCapacity": worker.queue_capacity,
+            "inFlight": worker.in_flight,
+        },
+    )
+
+
+@app.get("/health/model")
+async def health_model() -> JSONResponse:
+    """The MODEL STATUS probe: what is the engine doing?
+
+    It always answers 200 - it is a diagnostic, not a gate. The orchestrator
+    uses `/health/ready` to decide whether to route traffic; this endpoint tells
+    an operator WHICH stage the engine is in.
+    """
+    worker = _engine_worker
+    if worker is None:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "state": "not_started",
+                "engine": ENGINE_VERSION,
+                "modelsLoaded": False,
+            },
+        )
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "state": worker.state,
+            "engine": ENGINE_VERSION,
+            "modelsLoaded": worker.state == "ready",
+            "error": worker.state_error,
+            "queueDepth": worker.queue_depth,
+            "queueCapacity": worker.queue_capacity,
+            "inFlight": worker.in_flight,
+            "maxPendingRequests": MAX_PENDING_REQUESTS,
+            "queueTimeoutSeconds": REQUEST_QUEUE_TIMEOUT_SECONDS,
+            "cpuThreads": CPU_THREADS,
+            "mkldnnCacheCapacity": MKLDNN_CACHE_CAPACITY,
+            "detectorLimitSideLen": DETECTOR_LIMIT_SIDE_LEN,
+            "detectorLimitType": DETECTOR_LIMIT_TYPE,
+        },
+    )
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+async def metrics() -> PlainTextResponse:
+    """The Prometheus exposition endpoint.
+
+    It exposes the operational state of the service: how many requests were
+    handled, how long each stage took, how deep the queue is and how many
+    requests were rejected by the backpressure.
+
+    The metrics contain NO personal data: the only labels are the outcome of a
+    request, the reason of a failure and the name of a stage.
+    """
+    return PlainTextResponse(
+        content=REGISTRY.render(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
+
 @app.on_event("startup")
 def warm_up_the_engine() -> None:
     """Loads the model and runs one prediction in the background.
@@ -1315,6 +1574,9 @@ def warm_up_the_engine() -> None:
     deployment. The warm-up runs on the engine thread in the background, so the
     health check answers immediately and the startup does not fail when the
     model is missing.
+
+    The warm-up is what turns `/health/ready` from 503 into 200: the readiness
+    probe must not report "ready" for a model that is still loading.
     """
     def warm() -> None:
         try:
@@ -1332,6 +1594,46 @@ def warm_up_the_engine() -> None:
     threading.Thread(target=warm, name="paddleocr-warmup", daemon=True).start()
 
 
+def _record_stage(stages: Dict[str, int], name: str, started: float) -> None:
+    """Records the duration of a stage in the response AND in the histogram.
+
+    The response carries the durations per request (so a slow scan can be
+    inspected in detail), the histogram aggregates them over time (so a
+    regression is visible on a dashboard).
+    """
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    stages[name] = int(elapsed_ms)
+    STAGE_DURATION.observe(elapsed_ms)
+
+
+async def _read_upload(upload: UploadFile, label: str) -> bytes:
+    """Reads an upload, with a hard cap on its size.
+
+    The cap is enforced while READING, not after: `UploadFile.read()` without
+    a limit would pull the whole body into the RAM, and a hostile client could
+    stream an endless body. The Starlette spooled file keeps the data on disk
+    beyond the threshold, so the limit really does bound the RAM.
+
+    The bytes are read ONCE. The preprocessing and the validation both work on
+    the returned buffer - the upload is never re-read and never copied.
+    """
+    # The limit is a little above the API limit, so that a legitimate scan is
+    # rejected by the API (which knows the business rules) rather than by the
+    # inner service.
+    limit = MAX_UPLOAD_BYTES + 1024 * 1024
+
+    data = await upload.read(limit + 1)
+    if len(data) > limit:
+        raise UploadRejected(
+            f"{label} vượt quá dung lượng cho phép "
+            f"(tối đa {limit // (1024 * 1024)} MB).",
+            status_code=413,
+        )
+    if not data:
+        raise UploadRejected(f"{label} rỗng.", status_code=400)
+    return data
+
+
 @app.post("/ocr/identity-document")
 async def ocr_identity_document(
     front: UploadFile = File(...),
@@ -1342,15 +1644,28 @@ async def ocr_identity_document(
     warnings: List[str] = []
     # The stage timings. They contain no PII - only the duration of each step.
     stages: Dict[str, int] = {}
+    outcome = "success"
 
     try:
+        # ---- the upload is read and validated BEFORE anything else ----
+        #
+        # The read is bounded: a client that streams an endless body is cut off
+        # at the limit instead of filling the RAM. The validation checks the
+        # REAL format of the bytes (not the declared MIME type), the pixel
+        # count and the file size, so a decompression bomb is rejected before
+        # the image is decoded.
         read_started = time.perf_counter()
-        front_bytes = await front.read()
-        if not front_bytes:
-            raise ValueError("Ảnh mặt trước rỗng.")
+        front_bytes = await _read_upload(front, "Ảnh mặt trước")
+        back_bytes = await _read_upload(back, "Ảnh mặt sau") if back is not None else b""
+        _record_stage(stages, "readMs", read_started)
 
-        back_bytes = await back.read() if back is not None else b""
-        stages["readMs"] = int((time.perf_counter() - read_started) * 1000)
+        IMAGE_BYTES.observe(len(front_bytes))
+        if back_bytes:
+            IMAGE_BYTES.observe(len(back_bytes))
+
+        validate_upload(front_bytes, "Ảnh mặt trước")
+        if back_bytes:
+            validate_upload(back_bytes, "Ảnh mặt sau")
 
         worker = get_engine_worker()
 
@@ -1364,14 +1679,14 @@ async def ocr_identity_document(
         # every other request - including `/health`.
         preprocess_started = time.perf_counter()
         front_image = await run_in_threadpool(preprocess_image, front_bytes)
-        stages["preprocessFrontMs"] = int((time.perf_counter() - preprocess_started) * 1000)
+        _record_stage(stages, "preprocessFrontMs", preprocess_started)
 
         ocr_started = time.perf_counter()
         # The prediction runs on the engine thread (see `_EngineWorker`), so the
         # event loop stays free while the CPU is busy.
         result = await run_in_threadpool(
             worker.predict, front_image, REQUEST_QUEUE_TIMEOUT_SECONDS)
-        stages["ocrFrontMs"] = int((time.perf_counter() - ocr_started) * 1000)
+        _record_stage(stages, "ocrFrontMs", ocr_started)
 
         extract_started = time.perf_counter()
         front_lines, front_text = extract_lines(result)
@@ -1385,7 +1700,7 @@ async def ocr_identity_document(
         front_fields = find_fields_geo(front_geo, FRONT_LABELS, "front")
         if not front_fields:
             front_fields = find_fields(front_lines, FRONT_LABELS, "front")
-        stages["extractFrontMs"] = int((time.perf_counter() - extract_started) * 1000)
+        _record_stage(stages, "extractFrontMs", extract_started)
 
         mrz: Dict[str, str] = {}
 
@@ -1393,12 +1708,12 @@ async def ocr_identity_document(
             # ---- the back side ----
             preprocess_started = time.perf_counter()
             back_image = await run_in_threadpool(preprocess_image, back_bytes)
-            stages["preprocessBackMs"] = int((time.perf_counter() - preprocess_started) * 1000)
+            _record_stage(stages, "preprocessBackMs", preprocess_started)
 
             ocr_started = time.perf_counter()
             back_result = await run_in_threadpool(
                 worker.predict, back_image, REQUEST_QUEUE_TIMEOUT_SECONDS)
-            stages["ocrBackMs"] = int((time.perf_counter() - ocr_started) * 1000)
+            _record_stage(stages, "ocrBackMs", ocr_started)
 
             extract_started = time.perf_counter()
             back_lines, back_text = extract_lines(back_result)
@@ -1420,7 +1735,7 @@ async def ocr_identity_document(
                     break
 
             mrz = parse_mrz(back_lines, printed_number)
-            stages["extractBackMs"] = int((time.perf_counter() - extract_started) * 1000)
+            _record_stage(stages, "extractBackMs", extract_started)
 
         normalize_started = time.perf_counter()
         fields = canonical_field_names({**front_fields, **back_fields})
@@ -1451,8 +1766,9 @@ async def ocr_identity_document(
             )
 
         if not fields:
-            stages["normalizeMs"] = int((time.perf_counter() - normalize_started) * 1000)
+            _record_stage(stages, "normalizeMs", normalize_started)
             processing = int((time.perf_counter() - started) * 1000)
+            outcome = "unreadable"
             return JSONResponse(
                 status_code=422,
                 content={
@@ -1473,7 +1789,7 @@ async def ocr_identity_document(
         if not front_fields:
             warnings.append("Không đọc được 'Số giấy tờ' rõ ràng.")
 
-        stages["normalizeMs"] = int((time.perf_counter() - normalize_started) * 1000)
+        _record_stage(stages, "normalizeMs", normalize_started)
 
         processing = int((time.perf_counter() - started) * 1000)
         return JSONResponse(
@@ -1490,10 +1806,32 @@ async def ocr_identity_document(
             },
         )
 
+    except UploadRejected as exc:
+        # The upload did not pass the protection: too large, too many pixels or
+        # not an image at all. The client can fix that, so the status code says
+        # what is wrong (413 / 415) and the message names the limit.
+        outcome = "rejected"
+        logger.warning("Upload rejected: %s", exc)
+        processing = int((time.perf_counter() - started) * 1000)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "success": False,
+                "engine": ENGINE_VERSION,
+                "documentType": documentType,
+                "fields": {},
+                "rawText": {},
+                "processingTimeMs": processing,
+                "stageTimingsMs": stages,
+                "error": str(exc),
+            },
+        )
+
     except EngineOverloaded as exc:
         # The engine is saturated. The honest answer is 503: the .NET API turns
         # it into "the scanning service is busy, try again" and the user can
         # still enter the data by hand.
+        outcome = "overloaded"
         logger.warning("OCR overloaded: %s", exc)
         processing = int((time.perf_counter() - started) * 1000)
         return JSONResponse(
@@ -1513,6 +1851,7 @@ async def ocr_identity_document(
         )
 
     except Exception as exc:  # noqa: BLE001 - the API must always answer with a payload
+        outcome = "error"
         logger.exception("OCR failed")
         processing = int((time.perf_counter() - started) * 1000)
         return JSONResponse(
@@ -1528,6 +1867,13 @@ async def ocr_identity_document(
                 "error": f"Lỗi khi quét ảnh: {exc}",
             },
         )
+    finally:
+        # The counters are updated in the `finally` block so that a request is
+        # counted exactly once, whatever its outcome.
+        REQUESTS.increment(outcome=outcome)
+        if outcome != "success":
+            REQUEST_FAILURES.increment(reason=outcome)
+        REQUEST_DURATION.observe((time.perf_counter() - started) * 1000.0)
 
 
 def _is_legacy_item_list(candidate: Any) -> bool:

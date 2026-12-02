@@ -100,6 +100,9 @@ public class OcrServicePreviewTests : MongoTestBase
         }
 
         public Task<bool> IsHealthyAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+
+        public Task<OcrServiceHealth> GetHealthAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new OcrServiceHealth(true, "ready", null));
     }
 
     private OcrService CreateService(

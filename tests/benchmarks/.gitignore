@@ -1,0 +1,8 @@
+# The Python bytecode cache of the benchmark scripts.
+__pycache__/
+*.pyc
+
+# NOTE: the JSON results (results/before.json, results/after.json) ARE committed
+# on purpose - they are the measured evidence of the Phase 3 report and they
+# make the before/after comparison reviewable without re-running the benchmark
+# (which needs the PaddleOCR model and ~90 s per run).

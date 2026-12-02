@@ -420,7 +420,10 @@ app.MapGet("/health/live", () => Results.Ok(new { status = "ok" }))
    .AllowAnonymous()
    .ExcludeFromDescription();
 
-app.MapGet("/health/ready", async (IMongoDbContext mongo, CancellationToken ct) =>
+app.MapGet("/health/ready", async (
+    IMongoDbContext mongo,
+    IPaddleOcrClient ocrClient,
+    CancellationToken ct) =>
 {
     var databaseOk = true;
     string? databaseError = null;
@@ -438,6 +441,11 @@ app.MapGet("/health/ready", async (IMongoDbContext mongo, CancellationToken ct) 
 
     var indexesOk = indexHealth.IsReady;
 
+    // The OCR service is OPTIONAL: the user can always enter the data by hand, so
+    // a broken OCR engine must NOT refuse the traffic of the whole API. Its state
+    // is reported so an operator can see it, but it does not gate the readiness.
+    var ocr = await ReadOcrHealthAsync(ocrClient, ct);
+
     if (!databaseOk || !indexesOk)
     {
         return Results.Json(
@@ -446,7 +454,8 @@ app.MapGet("/health/ready", async (IMongoDbContext mongo, CancellationToken ct) 
                 status = "not-ready",
                 database = databaseOk ? "ok" : "unreachable",
                 databaseError,
-                indexes = indexHealth.Summary
+                indexes = indexHealth.Summary,
+                ocr
             },
             statusCode: StatusCodes.Status503ServiceUnavailable);
     }
@@ -455,11 +464,32 @@ app.MapGet("/health/ready", async (IMongoDbContext mongo, CancellationToken ct) 
     {
         status = "ready",
         database = "ok",
-        indexes = indexHealth.Summary
+        indexes = indexHealth.Summary,
+        ocr
     });
 })
-   .AllowAnonymous()
-   .ExcludeFromDescription();
+.AllowAnonymous()
+.ExcludeFromDescription();
+
+// Reads the readiness of the OCR service. It never throws: a broken OCR service
+// is a degraded feature, not a broken API.
+static async Task<object> ReadOcrHealthAsync(IPaddleOcrClient ocrClient, CancellationToken ct)
+{
+    try
+    {
+        var health = await ocrClient.GetHealthAsync(ct);
+        return new
+        {
+            status = health.IsReady ? "ready" : "not-ready",
+            state = health.State,
+            reason = health.Reason
+        };
+    }
+    catch (Exception ex)
+    {
+        return new { status = "unknown", state = "unknown", reason = ex.GetType().Name };
+    }
+}
 
 app.MapGet("/health", async (IMongoDbContext mongo, CancellationToken ct) =>
 {

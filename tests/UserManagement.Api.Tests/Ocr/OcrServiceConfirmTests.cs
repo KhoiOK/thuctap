@@ -105,6 +105,9 @@ public class OcrServiceConfirmTests : MongoTestBase
             => throw new NotSupportedException("The confirm flow must not call the OCR engine.");
 
         public Task<bool> IsHealthyAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+
+        public Task<OcrServiceHealth> GetHealthAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new OcrServiceHealth(true, "ready", null));
     }
 
     private OcrService CreateService(StubCloudinary cloudinary, TimeProvider? time = null)

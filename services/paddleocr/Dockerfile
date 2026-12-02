@@ -43,6 +43,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     # long a request may wait for its turn.
     OCR_MAX_PENDING_REQUESTS=2 \
     OCR_QUEUE_TIMEOUT_SECONDS=120 \
+    # The upload protection: the largest accepted upload and the largest
+    # accepted pixel count. A file that exceeds either is rejected with 413
+    # BEFORE it is decoded, so a decompression bomb never reaches the RAM.
+    OCR_MAX_UPLOAD_BYTES=10485760 \
+    OCR_MAX_PIXELS=40000000 \
     # OpenCV / OpenMP must not spawn more threads than the service may use.
     OMP_NUM_THREADS=4 \
     OPENBLAS_NUM_THREADS=4 \
@@ -94,11 +99,15 @@ PY
 
 EXPOSE 8100
 
-# The health check asks the service, not the models: `/health` answers in
-# milliseconds even while a scan is running, and it reports whether the
-# models are loaded.
+# The health check asks the READINESS probe: it answers 503 until the model is
+# loaded and the engine thread is alive, so the container is only reported as
+# healthy once it can actually run a scan. `/health/live` (which only checks
+# that the process answers) would report a container as healthy while its
+# model is still loading.
+#
+# The start period covers the model load (~11 s on the reference machine).
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8100/health', timeout=5).status == 200 else 1)"
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8100/health/ready', timeout=5).status == 200 else 1)"
 
 # ONE worker: the engine is loaded per worker, so a second worker would double
 # the RAM for no gain (the engine itself serializes the requests anyway).

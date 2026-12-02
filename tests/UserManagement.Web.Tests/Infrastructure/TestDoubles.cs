@@ -121,4 +121,9 @@ internal sealed class FakePaddleOcrClient : IPaddleOcrClient
     }
 
     public Task<bool> IsHealthyAsync(CancellationToken cancellationToken) => Task.FromResult(!AlwaysUnavailable);
+
+    public Task<OcrServiceHealth> GetHealthAsync(CancellationToken cancellationToken) =>
+        Task.FromResult(AlwaysUnavailable
+            ? new OcrServiceHealth(false, "unreachable", "Dịch vụ quét tự động không khả dụng.")
+            : new OcrServiceHealth(true, "ready", null));
 }

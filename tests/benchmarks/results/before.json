@@ -1,0 +1,171 @@
+{
+  "environment": {
+    "platform": "Windows-10-10.0.22631-SP0",
+    "python": "3.11.4",
+    "cpuCount": 12,
+    "mkldnnCacheCapacity": "1",
+    "cpuThreads": "4",
+    "detectorLimitSideLen": "960",
+    "detectorLimitType": "max",
+    "maxPendingRequests": "2",
+    "queueTimeoutSeconds": "120"
+  },
+  "startedAt": "2026-12-02T22:14:05+0700",
+  "latency": {
+    "modelLoadMs": 9587.9,
+    "rssAfterLoadMb": 645.4,
+    "warmupMs": 4196.5,
+    "rssIdleMb": 568.6,
+    "rssPeakMb": 883.0,
+    "iterations": 3,
+    "latencyMs": {
+      "min": 7067.4,
+      "p50": 7184.6,
+      "p95": 7307.4,
+      "max": 7307.4,
+      "mean": 7186.5
+    },
+    "stagesMs": {
+      "preprocessMean": 358.9,
+      "ocrMean": 6821.0,
+      "extractMean": 5.9
+    },
+    "cpuPerScanMs": 0.0,
+    "throughputPerMinute": 8.35
+  },
+  "concurrency": {
+    "clients": 4,
+    "succeeded": 3,
+    "rejected": 1,
+    "failed": 0,
+    "failureRate": 0.25,
+    "latencyP50Ms": 15737.3,
+    "latencyMaxMs": 20867.4,
+    "rssPeakMb": 1001.7,
+    "queueCapacity": 2
+  },
+  "accuracy": {
+    "cases": {
+      "synthetic_front": {
+        "correct": 5,
+        "expected": 6,
+        "fields": {
+          "documentNumber": true,
+          "fullName": false,
+          "dateOfBirth": true,
+          "gender": true,
+          "issueDate": true,
+          "expiryDate": true
+        }
+      },
+      "synthetic_front_rot90": {
+        "correct": 1,
+        "expected": 6,
+        "fields": {
+          "documentNumber": false,
+          "fullName": false,
+          "dateOfBirth": false,
+          "gender": false,
+          "issueDate": false,
+          "expiryDate": true
+        }
+      },
+      "synthetic_front_rot15": {
+        "correct": 5,
+        "expected": 6,
+        "fields": {
+          "documentNumber": true,
+          "fullName": false,
+          "dateOfBirth": true,
+          "gender": true,
+          "issueDate": true,
+          "expiryDate": true
+        }
+      },
+      "synthetic_front_dark": {
+        "correct": 5,
+        "expected": 6,
+        "fields": {
+          "documentNumber": true,
+          "fullName": false,
+          "dateOfBirth": true,
+          "gender": true,
+          "issueDate": true,
+          "expiryDate": true
+        }
+      },
+      "synthetic_front_blur": {
+        "correct": 5,
+        "expected": 6,
+        "fields": {
+          "documentNumber": true,
+          "fullName": false,
+          "dateOfBirth": true,
+          "gender": true,
+          "issueDate": true,
+          "expiryDate": true
+        }
+      },
+      "synthetic_front_small": {
+        "correct": 5,
+        "expected": 6,
+        "fields": {
+          "documentNumber": true,
+          "fullName": false,
+          "dateOfBirth": true,
+          "gender": true,
+          "issueDate": true,
+          "expiryDate": true
+        }
+      },
+      "real": {
+        "correct": 6,
+        "expected": 6,
+        "fields": {
+          "documentNumber": true,
+          "dateOfBirth": true,
+          "gender": true,
+          "expiryDate": true,
+          "address": true,
+          "issueDate": true
+        }
+      }
+    },
+    "perField": {
+      "documentNumber": {
+        "expected": 7,
+        "correct": 6
+      },
+      "fullName": {
+        "expected": 6,
+        "correct": 0
+      },
+      "dateOfBirth": {
+        "expected": 7,
+        "correct": 6
+      },
+      "gender": {
+        "expected": 7,
+        "correct": 6
+      },
+      "issueDate": {
+        "expected": 7,
+        "correct": 6
+      },
+      "expiryDate": {
+        "expected": 7,
+        "correct": 7
+      },
+      "address": {
+        "expected": 1,
+        "correct": 1
+      }
+    },
+    "totalExpected": 42,
+    "totalCorrect": 32,
+    "accuracy": 0.7619
+  },
+  "http": {
+    "skipped": "no --base-url was given"
+  }
+}
