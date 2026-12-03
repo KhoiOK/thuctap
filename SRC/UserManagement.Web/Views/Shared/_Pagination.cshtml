@@ -26,7 +26,7 @@
 }
 
 <div class="flex flex-col gap-4 px-5 sm:px-6 py-4 border-t border-surface-200 dark:border-ink-800
-            sm:flex-row sm:items-center sm:justify-between">
+            sm:flex-row sm:items-center sm:justify-between" data-pagination>
     <p class="text-xs text-ink-500 dark:text-ink-400 text-center sm:text-left">
         @if (result.TotalItems == 0)
         {
@@ -35,7 +35,8 @@
         else
         {
             <span>
-                Hiển thị <strong class="font-semibold text-ink-700 dark:text-ink-200 tabular-nums">@startItem–@endItem</strong>
+                Hiển thị <strong class="font-semibold text-ink-700 dark:text-ink-200 tabular-nums"
+                          data-pagination-summary>@startItem–@endItem</strong>
                 trong tổng <strong class="font-semibold text-ink-700 dark:text-ink-200 tabular-nums">@result.TotalItems.ToString("N0")</strong> người dùng
             </span>
         }
@@ -69,7 +70,7 @@
         @* Pager controls *@
         @if (total > 1)
         {
-            <nav class="flex items-center justify-center gap-1 flex-wrap" aria-label="Phân trang">
+            <nav class="flex items-center justify-center gap-1 flex-wrap" aria-label="Phân trang" data-pagination-nav>
                 <a class="@LinkClass(!vm.HasPrev)" href="@Url.Action("Index", "Users")@(vm.HasPrev ? vm.BuildQueryString(1) : "")"
                    title="Trang đầu" aria-label="Trang đầu" tabindex="@(vm.HasPrev ? 0 : -1)">
                     <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"

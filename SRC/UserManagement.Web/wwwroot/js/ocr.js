@@ -20,13 +20,19 @@
     const frontInput = document.querySelector('input[name="FrontImage"]');
     const backInput = document.querySelector('input[name="BackImage"]');
     const backSection = document.querySelector('[data-image-section="back"]');
+    const progressHost = document.querySelector('[data-ocr-progress-host]');
 
     const label = scanBtn.querySelector('[data-ocr-scan-label]');
     const originalLabel = label ? label.textContent.trim() : 'Quét tự động';
 
+    // The shared helpers (ocr-shared.js) - the thresholds, the badge, the
+    // normalization and the markup of the result panel. They are shared with
+    // the quick create flow, so the two screens cannot drift apart.
+    const shared = window.OcrShared;
+
     // Ngưỡng tin cậy (phải khớp với Ocr:MinConfidence / Ocr:HighConfidence).
-    const MIN_CONFIDENCE = 0.60;
-    const HIGH_CONFIDENCE = 0.85;
+    const MIN_CONFIDENCE = shared ? shared.MIN_CONFIDENCE : 0.60;
+    const HIGH_CONFIDENCE = shared ? shared.HIGH_CONFIDENCE : 0.85;
 
     // Trường form <- trường OCR.
     //
@@ -42,6 +48,11 @@
 
     let scanId = null;
     let scanning = false;
+
+    // The progress panel: it tells the user that the scan is running.
+    const progress = (window.OcrProgress && progressHost)
+        ? window.OcrProgress.create(progressHost)
+        : null;
 
     // Hidden field that carries the scan id to the server. When it is filled, the form
     // is submitted through API-13 (OCR confirm) so the temporary images are promoted
@@ -94,6 +105,8 @@
     }
 
     function badgeHtml(kind) {
+        if (shared) return shared.badgeHtml(kind);
+
         const icons = {
             high: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
             medium: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>',
@@ -109,6 +122,8 @@
     }
 
     function kindOf(field) {
+        if (shared) return shared.kindOf(field);
+
         if (!field) return null;
         if (!field.value || !String(field.value).trim()) return 'missing';
         if (field.confidence >= HIGH_CONFIDENCE) return 'high';
@@ -119,6 +134,12 @@
     function applyFieldValue(formFieldName, value) {
         const input = document.querySelector('[name="' + formFieldName + '"]');
         if (!input) return;
+
+        if (shared) {
+            shared.applyValue(input, value);
+            return;
+        }
+
         input.value = value;
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -151,43 +172,14 @@
             authorityNo: 'Số hiệu'
         };
 
-        const items = Object.keys(fields).map(function (key) {
-            const f = fields[key] || {};
-            const kind = kindOf(f);
-            const pct = f.value ? Math.round((f.confidence || 0) * 100) + '%' : '—';
-            const display = (f.value && String(f.value).trim()) ? f.value : 'Không đọc được';
-            const emptyClass = (f.value && String(f.value).trim()) ? '' : ' is-empty';
-            return '<li class="ocr-field-item">' +
-                '<span class="ocr-field-name">' + (names[key] || key) + '</span>' +
-                '<span class="ocr-field-value' + emptyClass + '">' + escapeHtml(display) + '</span>' +
-                '<span class="ocr-badge ocr-badge-' + (kind || 'none') + '" title="Độ tin cậy ' + pct + '">' +
-                badgeHtml(kind) + '</span>' +
-                '</li>';
-        }).join('');
-
-        const warnings = data.warnings || [];
-        const warningHtml = warnings.length
-            ? '<div class="ocr-warnings" role="status"><p class="ocr-warnings-title">Cần kiểm tra</p><ul class="ocr-warnings-list">' +
-            warnings.map(function (w) { return '<li>' + escapeHtml(w) + '</li>'; }).join('') +
-            '</ul></div>'
-            : '';
-
-        panelHost.innerHTML =
-            '<div class="ocr-panel" data-ocr-panel>' +
-            '<div class="ocr-panel-head">' +
-            '<span class="ocr-panel-icon" aria-hidden="true">' +
-            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-            '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8h10M7 12h6"/>' +
-            '</svg></span>' +
-            '<div class="min-w-0 flex-1">' +
-            '<h3 class="ocr-panel-title">Kết quả quét tự động</h3>' +
-            '<p class="ocr-panel-sub">Đã đọc được thông tin từ ảnh. Vui lòng kiểm tra lại trước khi lưu.</p>' +
-            '</div>' +
-            '<span class="ocr-panel-time">' + (data.processingTimeMs || 0) + ' ms</span>' +
-            '</div>' +
-            '<ul class="ocr-field-list">' + items + '</ul>' +
-            warningHtml +
-            '</div>';
+        panelHost.innerHTML = shared.renderPanel({
+            title: 'Kết quả quét tự động',
+            subtitle: 'Đã đọc được thông tin từ ảnh. Vui lòng kiểm tra lại trước khi lưu.',
+            processingTimeMs: data.processingTimeMs,
+            fields: fields,
+            labels: names,
+            warnings: data.warnings
+        });
 
         // Điền sẵn các trường đạt ngưỡng tin cậy (BR-14).
         Object.keys(FIELD_MAP).forEach(function (ocrField) {
@@ -220,17 +212,8 @@
         });
     }
 
-    function escapeHtml(value) {
-        const div = document.createElement('div');
-        div.textContent = value == null ? '' : String(value);
-        return div.innerHTML;
-    }
-
     function renderEmptyPanel(message) {
-        panelHost.innerHTML =
-            '<div class="ocr-panel ocr-panel-empty" role="status">' +
-            '<p class="ocr-panel-sub">' + escapeHtml(message) + '</p>' +
-            '</div>';
+        panelHost.innerHTML = shared.renderEmptyPanel(message);
     }
 
     async function runScan() {
@@ -250,6 +233,7 @@
         }
 
         setScanning(true);
+        if (progress) progress.start('upload', 'Đang tải ảnh lên máy chủ…');
 
         try {
             // Gọi MVC endpoint (proxy sang API-12) để giữ anti-forgery token.
@@ -260,9 +244,13 @@
                 credentials: 'same-origin'
             });
 
+            // The images are on the server now; the OCR engine reads them.
+            if (progress) progress.step('scan', 'Đang đọc thông tin trên ảnh…');
+
             const payload = await response.json().catch(function () { return null; });
 
             if (response.ok && payload && payload.ok) {
+                if (progress) progress.step('result', 'Đã đọc xong, đang đối chiếu…');
                 setScanId(payload.data.scanId);
                 renderPanel(payload.data);
                 if (skipBtn) skipBtn.classList.remove('hidden');
@@ -283,6 +271,7 @@
         } finally {
             setScanning(false);
             updateScanButton();
+            if (progress) progress.stop();
         }
     }
 

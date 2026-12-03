@@ -192,6 +192,9 @@
                 </button>
             </div>
         </div>
+
+        @* The progress panel is injected here by ocr-progress.js. *@
+        <div class="md:col-span-2" data-ocr-progress-host></div>
     }
 
     <div data-image-section="front">
@@ -289,6 +292,10 @@
 
 @section Scripts {
     @await Html.PartialAsync("_ValidationScriptsPartial")
+    @* The shared helpers and the progress module are used by ocr.js, so they
+       must come first. *@
+    <script src="~/js/ocr-shared.js" asp-append-version="true"></script>
+    <script src="~/js/ocr-progress.js" asp-append-version="true"></script>
     <script src="~/js/ocr.js" asp-append-version="true"></script>
     <script>
         (function () {

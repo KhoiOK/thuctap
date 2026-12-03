@@ -711,6 +711,32 @@ correct, but the source map situation is undocumented.
 **Proposed fix (Phase 5):** keep only the variants the views reference, and verify the rendered
 page does not request both.
 
+**Resolution (Phase 5):** ✅ **Closed.** The `wwwroot/lib/` folder was reduced to the **four**
+files that the Razor views actually reference:
+
+```
+lib/jquery/dist/jquery.min.js
+lib/jquery-validation/dist/jquery.validate.min.js
+lib/jquery-validation/dist/additional-methods.min.js
+lib/jquery-validation-unobtrusive/dist/jquery.validate.unobtrusive.min.js
+```
+
+**56 unreferenced files (≈ 9.2 MB) were deleted**: the whole `lib/bootstrap/` tree (the
+unminified CSS and JS, the `.min` siblings, the `bootstrap-grid` / `bootstrap-reboot` /
+`bootstrap-utilities` variants and their source maps), the unminified `jquery.js` /
+`jquery.slim.js`, the `.map` source maps and the unminified sources of the vendored
+libraries. A grep over `Views/**/*.cshtml` confirms that **no view requests a removed file**.
+
+`app.css` and `app.src.css` are both kept on purpose: `app.src.css` is the **source** of the
+design-token layer and `app.css` is its **compiled output** that the layout links. The
+`npm run build:css` step that compiles the source into the output is documented in
+`docs/PHASE-5-FRONTEND-UX.md` §2.7 so the pair cannot drift apart.
+
+The cleanup is locked down by `tests/UserManagement.Web.Tests/AssetHygieneTests.cs`, which
+fails if a removed file comes back, if a view links to an asset that does not exist, if a view
+links to a non-minified library, or if a token of the source CSS is missing from the compiled
+output.
+
 ---
 
 ### P3-02 — The layout of the CSS/JS is not consistent and there is no design-token layer
@@ -725,6 +751,59 @@ the same empty-state markup are re-implemented per screen.
 
 **Proposed fix (Phase 5):** extract a small `ui.js` with `toast`, `spinner`, `emptyState` and
 `confirmDialog` helpers and use them everywhere.
+
+**Resolution (Phase 5):** ✅ **Closed.** The shared layer is in place and the duplication is
+removed.
+
+**1. The design-token layer already existed and was completed.** `app.src.css` declares the
+tokens of the whole system — the palette (`--um-primary`, `--um-surface`, `--um-text-primary`,
+`--um-success`, `--um-error`, …), the radii (`--um-radius-sm` … `--um-radius-xl`), the easing
+(`--um-ease-spring`) and the durations (`--um-duration-fast` … `--um-duration-slow`) — in a
+`:root` block and in a `.dark` block, so the light and the dark theme share the same names. A
+component layer sits on top of it: the `.card`, `.btn`, `.badge`, `.field-*`, `.ocr-*` and
+`.page-*` families are defined **once** in the token file and consumed by every view, instead
+of each screen re-declaring its own spacing and colors.
+
+**2. The OCR duplication was extracted into `wwwroot/js/ocr-shared.js`.** The two OCR flows
+(`ocr.js` for the identity document form, `quick-create-user.js` for the quick create modal)
+shared the confidence thresholds, the badge markup, the date/gender normalization and the
+value propagation — but each of them had its **own copy** of the code. They now consume a
+single module (`window.OcrShared`) that owns:
+
+| Helper | Purpose |
+|---|---|
+| `MIN_CONFIDENCE` / `HIGH_CONFIDENCE` | the thresholds, matching the server (`Ocr:MinConfidence` / `Ocr:HighConfidence`) |
+| `kindOf` / `badgeHtml` | the confidence badge of a field |
+| `toIsoDate` / `toGender` | the normalization of a date / gender for the inputs |
+| `applyValue` | fills an input and notifies the validation |
+| `renderFieldItems` / `renderWarnings` / `renderPanel` / `renderEmptyPanel` | the markup of the result panel |
+| `hasFile` / `isPassport` | the state of the upload |
+
+The result panel was the biggest duplication — two near-identical blocks of ~25 lines of string
+concatenation each. It is now rendered by a **single** `renderPanel()` call, and the two flows
+only differ by their title, their subtitle and their field labels. The dead `escapeHtml`
+wrappers that were left over in both files were removed as well.
+
+**3. The toast and the confirm dialog were already shared** through `site.js`, which exposes
+`window.Toast`, `window.ConfirmDelete`, `window.Lightbox`, `window.Theme`, `window.debounce`
+and `window.escapeHtml`. The OCR flows were the last screens that still called a **local**
+copy of the toast; they now call the shared `window.Toast`.
+
+The **page scripts** were split by responsibility so that no file mixes concerns:
+
+| Script | Responsibility |
+|---|---|
+| `site.js` | theme, sidebar, toast, confirm modal, lightbox, form lock, field validation |
+| `ocr-shared.js` | the helpers both OCR flows share |
+| `ocr-progress.js` | the indeterminate progress panel with its steps |
+| `ocr.js` | the OCR of the identity document form |
+| `quick-create-user.js` | the OCR of the quick create modal |
+| `live-search.js` | the debounced live search of the user list |
+| `duplicate-check.js` | the pre-submit duplicate check of the forms |
+
+`site.js` was kept as the single entry point for the cross-cutting widgets (the theme, the
+sidebar, the toast) because they are needed on **every** page, while the OCR and the search
+scripts are loaded **only** by the views that need them.
 
 ---
 

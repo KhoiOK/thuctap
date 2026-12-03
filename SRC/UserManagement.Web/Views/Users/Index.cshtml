@@ -115,7 +115,8 @@
 }
 
 @* ---------------- Search & filter bar ---------------- *@
-<form method="get" asp-action="Index" class="card mb-6" data-search-form role="search">
+<form method="get" asp-action="Index" class="card mb-6" data-search-form
+      data-search-url="@Url.Action("Search", "Users")" role="search">
     <div class="card-body">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
             <div class="input-group flex-1 min-w-0">
@@ -151,6 +152,8 @@
         <input type="hidden" name="page" value="1" />
         <input type="hidden" name="sortBy" value="@Model.SortBy" />
         <input type="hidden" name="sortOrder" value="@Model.SortOrder" />
+        <p class="mt-2 text-xs text-ink-400 dark:text-ink-500 hidden" data-search-status
+           role="status" aria-live="polite"></p>
     </div>
 </form>
 
@@ -245,7 +248,7 @@ else
                 <span class="stat-pill shrink-0">
                     <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
                          stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
-                    @result.TotalItems.ToString("N0") kết quả
+                    <span data-result-count>@result.TotalItems.ToString("N0") kết quả</span>
                 </span>
                 @if (hasKeyword)
                 {
@@ -264,7 +267,7 @@ else
         </div>
 
         <div class="table-wrap">
-            <table class="table table-responsive">
+            <table class="table table-responsive" data-users-table aria-busy="false">
                 <caption class="sr-only">Danh sách người dùng</caption>
                 <thead>
                     <tr>
@@ -330,7 +333,7 @@ else
                         </th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody data-users-tbody>
                     @{
                         var startIndex = (result.Page - 1) * result.PageSize;
                     }
@@ -438,4 +441,8 @@ else
 
         @await Html.PartialAsync("_Pagination", Model)
     </div>
+}
+
+@section Scripts {
+    <script src="~/js/live-search.js" asp-append-version="true"></script>
 }

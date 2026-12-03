@@ -254,6 +254,14 @@
     //  Form submit lock (prevent double submits)
     // ==========================================================
     const FormLock = (() => {
+        // Restores a button that the lock replaced with the spinner.
+        function restore(btn) {
+            if (!btn || !btn.dataset.originalHtml) return;
+            btn.innerHTML = btn.dataset.originalHtml;
+            delete btn.dataset.originalHtml;
+            btn.disabled = false;
+        }
+
         function init() {
             document.addEventListener('submit', e => {
                 const form = e.target;
@@ -263,6 +271,16 @@
                 const submitter = e.submitter;
                 if (submitter && submitter.dataset && submitter.dataset.skipLock === '1') return;
 
+                // A second submit of the same form is ignored: the first one is
+                // still running, and sending it twice would create two records.
+                if (form.dataset.umSubmitting === '1') {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    return;
+                }
+                form.dataset.umSubmitting = '1';
+
+                const locked = [];
                 $$('button[type="submit"]', form).forEach(btn => {
                     if (btn.disabled) return;
                     btn.disabled = true;
@@ -273,7 +291,28 @@
                           <path d="M21 12a9 9 0 1 1-6.219-8.56" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                         <span>Đang xử lý…</span>`;
+                    locked.push(btn);
                 });
+
+                // The page normally reloads after a successful submit, so the
+                // buttons stay locked. But when the submit fails - the browser
+                // refuses it (a validation error, a file that is too big) or the
+                // server answers with an error page that the browser keeps - the
+                // form must become usable again, otherwise the user is stuck
+                // with a disabled button and no way to try once more.
+                const unlock = () => {
+                    locked.forEach(restore);
+                    delete form.dataset.umSubmitting;
+                };
+
+                // "pageshow" fires when the page comes back from the back/forward
+                // cache (bfcache): the form is restored by the browser, but our
+                // lock is not, so it has to be released.
+                window.addEventListener('pageshow', unlock, { once: true });
+
+                // A submit that the browser refuses never navigates: the unlock
+                // is scheduled as a safety net so the form is never stuck.
+                setTimeout(unlock, 15000);
             });
         }
         return { init };
@@ -603,6 +642,18 @@
     }
 
     // ==========================================================
+    //  Escape helper (exposed for views, e.g. the OCR panel)
+    //
+    //  The answers of the API are never trusted: a value that contains HTML
+    //  must never become markup.
+    // ==========================================================
+    function escapeHtml(value) {
+        const div = document.createElement('div');
+        div.textContent = value == null ? '' : String(value);
+        return div.innerHTML;
+    }
+
+    // ==========================================================
     //  Boot
     // ==========================================================
     function boot() {
@@ -628,4 +679,5 @@
     window.Lightbox = Lightbox;
     window.Theme = Theme;
     window.debounce = debounce;
+    window.escapeHtml = escapeHtml;
 })();

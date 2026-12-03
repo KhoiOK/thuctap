@@ -4,7 +4,9 @@
 }
 
 <form method="post" asp-action="@(Model.IsEdit ? "Edit" : "Create")" asp-route-id="@Model.Id" asp-route-returnUrl="@Model.ReturnUrl"
-      class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5" novalidate>
+      class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5" novalidate
+      data-duplicate-check="@Url.Action("CheckDuplicate", "Users")"
+      data-duplicate-exclude-id="@(Model.IsEdit && Model.Id is { } editId ? editId.ToString() : "")">
     @Html.AntiForgeryToken()
     <input type="hidden" asp-for="ReturnUrl" />
 
@@ -62,6 +64,8 @@
             </p>
         }
         <span asp-validation-for="Email" class="error-text"></span>
+        @* The duplicate check writes its answer here (see duplicate-check.js). *@
+        <p class="help-text !mt-1 hidden text-warning-600" data-duplicate-message="email" role="status" aria-live="polite"></p>
     </div>
 
     <div>
@@ -84,6 +88,8 @@
             </p>
         }
         <span asp-validation-for="PhoneNumber" class="error-text"></span>
+        @* The duplicate check writes its answer here (see duplicate-check.js). *@
+        <p class="help-text !mt-1 hidden text-warning-600" data-duplicate-message="phoneNumber" role="status" aria-live="polite"></p>
     </div>
 
     <div>

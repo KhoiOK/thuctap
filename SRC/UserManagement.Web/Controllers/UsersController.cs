@@ -81,6 +81,171 @@ public class UsersController : Controller
         return View(vm);
     }
 
+    // =================== SCR-01b: Live search ===================
+    //
+    // The JSON twin of the list page. It backs the live search of the list: the
+    // browser asks for it as the user types, and the response replaces the rows
+    // of the table without a full page reload.
+    //
+    // It is deliberately a separate endpoint instead of a query parameter of
+    // `Index`: the HTML page is heavy (the layout, the sidebar, the scripts) and
+    // re-rendering it on every keystroke would waste the bandwidth and the
+    // main-thread time of the browser for a list of a few rows.
+    //
+    // The `keyword` is validated here, not only in the API: the endpoint is
+    // public to the signed-in operator, and a 101-character keyword is a
+    // mistake, not a query.
+    [HttpGet("Search")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> Search(
+        [FromQuery] string? keyword,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 10,
+        [FromQuery] string sortBy = "createdAt",
+        [FromQuery] string sortOrder = "desc",
+        CancellationToken cancellationToken = default)
+    {
+        page = page < 1 ? 1 : page;
+        pageSize = pageSize switch
+        {
+            <= 0 => 10,
+            > 100 => 100,
+            _ => pageSize
+        };
+        if (!AllowedSortBy.Contains(sortBy, StringComparer.OrdinalIgnoreCase)) sortBy = "createdAt";
+        if (!AllowedSortOrder.Contains(sortOrder, StringComparer.OrdinalIgnoreCase)) sortOrder = "desc";
+
+        var trimmed = (keyword ?? string.Empty).Trim();
+        if (trimmed.Length > 100)
+        {
+            trimmed = trimmed[..100];
+        }
+
+        try
+        {
+            var result = await _api.ListAsync(
+                string.IsNullOrWhiteSpace(trimmed) ? null : trimmed,
+                page,
+                pageSize,
+                sortBy,
+                sortOrder,
+                cancellationToken);
+
+            if (result.IsSuccess && result.Value is { } pageResult)
+            {
+                return Json(new
+                {
+                    ok = true,
+                    totalItems = pageResult.TotalItems,
+                    totalPages = pageResult.TotalPages,
+                    page = pageResult.Page,
+                    pageSize = pageResult.PageSize,
+                    items = pageResult.Items
+                });
+            }
+
+            // The error is reported in the SAME shape as the success, so the
+            // browser has exactly one code path to render.
+            return Json(new
+            {
+                ok = false,
+                message = result.GetDisplayMessage(),
+                totalItems = 0,
+                totalPages = 0,
+                page = page,
+                pageSize = pageSize,
+                items = Array.Empty<object>()
+            });
+        }
+        catch (ApiTransportException ex)
+        {
+            return Json(new
+            {
+                ok = false,
+                message = ex.Message,
+                totalItems = 0,
+                totalPages = 0,
+                page = page,
+                pageSize = pageSize,
+                items = Array.Empty<object>()
+            });
+        }
+    }
+
+    // =================== SCR-01c: Duplicate check ===================
+    //
+    // The create form asks the server whether an e-mail (or a phone number)
+    // is already taken, so the operator learns about a duplicate BEFORE the
+    // form is submitted - instead of after a failed round trip.
+    //
+    // This is a pre-check, not a guarantee: the database keeps the unique
+    // index, and the API answers 409 when two operators race each other.
+    // The check only makes the common case obvious.
+    [HttpGet("CheckDuplicate")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> CheckDuplicate(
+        [FromQuery] string? email,
+        [FromQuery] string? phoneNumber,
+        [FromQuery] Guid? excludeId,
+        CancellationToken cancellationToken = default)
+    {
+        var trimmedEmail = (email ?? string.Empty).Trim();
+        var trimmedPhone = (phoneNumber ?? string.Empty).Trim();
+
+        if (trimmedEmail.Length == 0 && trimmedPhone.Length == 0)
+        {
+            return Json(new { ok = true, duplicate = false, field = (string?)null, message = (string?)null });
+        }
+
+        // The search is done on the field that was filled in. The e-mail is
+        // the stronger signal, so it wins when both are present.
+        var keyword = trimmedEmail.Length > 0 ? trimmedEmail : trimmedPhone;
+        var field = trimmedEmail.Length > 0 ? "email" : "phoneNumber";
+
+        try
+        {
+            var result = await _api.ListAsync(keyword, 1, 50, "createdAt", "desc", cancellationToken);
+            if (!result.IsSuccess || result.Value is not { } page)
+            {
+                // The check is a convenience: when the server cannot answer, the
+                // form must still work. So the answer is "no duplicate".
+                return Json(new { ok = true, duplicate = false, field = (string?)null, message = (string?)null });
+            }
+
+            foreach (var item in page.Items)
+            {
+                // The record that is being edited does not conflict with itself.
+                if (excludeId is { } excluded && item.Id == excluded)
+                {
+                    continue;
+                }
+
+                var isDuplicate = field == "email"
+                    ? string.Equals(item.Email, trimmedEmail, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(item.PhoneNumber, trimmedPhone, StringComparison.Ordinal);
+
+                if (!isDuplicate)
+                {
+                    continue;
+                }
+
+                var message = field == "email"
+                    ? $"Email \"{trimmedEmail}\" đã được dùng bởi người dùng \"{item.FullName}\"."
+                    : $"Số điện thoại \"{trimmedPhone}\" đã được dùng bởi người dùng \"{item.FullName}\".";
+
+                return Json(new { ok = true, duplicate = true, field, message });
+            }
+
+            return Json(new { ok = true, duplicate = false, field = (string?)null, message = (string?)null });
+        }
+        catch (ApiTransportException)
+        {
+            // The check is a convenience: when the server cannot answer, the
+            // form must still work. So the answer is "no duplicate".
+            return Json(new { ok = true, duplicate = false, field = (string?)null, message = (string?)null });
+        }
+    }
+
     // =================== SCR-02: Details ===================
 
     [HttpGet("Details/{id:guid}")]
