@@ -89,6 +89,35 @@ public class UserService : IUserService
         return new PagedResultDto<UserListItemDto>(items, page, pageSize, totalCount, totalPages);
     }
 
+    // ---------- API-01b: the soft-deleted listing (Phase 7) ----------
+
+    public async Task<PagedResultDto<DeletedUserListItemDto>> GetPagedDeletedAsync(
+        int page, int pageSize, CancellationToken cancellationToken = default)
+    {
+        // The inputs are clamped exactly like in the active listing, so a caller
+        // cannot ask for a page of a million rows.
+        var safePage = page < 1 ? 1 : page;
+        var safePageSize = pageSize switch
+        {
+            < 1 => 10,
+            > 100 => 100,
+            _ => pageSize
+        };
+
+        var (users, totalItems) = await _users.GetPagedDeletedAsync(
+            safePage, safePageSize, cancellationToken);
+
+        var totalCount = (int)totalItems;
+        var totalPages = totalCount == 0 ? 0 : (int)Math.Ceiling(totalCount / (double)safePageSize);
+
+        var items = users
+            .Select(u => new DeletedUserListItemDto(
+                u.Id, u.FullName, u.Email, u.PhoneNumber, u.CreatedAt, u.DeletedAt))
+            .ToList();
+
+        return new PagedResultDto<DeletedUserListItemDto>(items, safePage, safePageSize, totalCount, totalPages);
+    }
+
     private static (int page, int pageSize, string sortBy, string sortOrder, string keyword) NormalizeQuery(UserListQuery query)
     {
         var errors = new Dictionary<string, List<string>>();

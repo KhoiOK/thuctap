@@ -79,4 +79,14 @@ public interface IUserRepository
 
     /// <summary>Counts the active users.</summary>
     Task<long> CountActiveAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns a page of the SOFT-DELETED users (Phase 7). The listing is what makes
+    /// the restore reachable: without it, a deleted record is invisible and the
+    /// restore endpoint could never be called with a known id.
+    /// </summary>
+    Task<(IReadOnlyList<User> Items, long TotalItems)> GetPagedDeletedAsync(
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
 }

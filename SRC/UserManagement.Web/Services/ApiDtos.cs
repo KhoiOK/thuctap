@@ -46,8 +46,18 @@ public sealed record IdentityDocumentListItemDto(
     [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
     [property: JsonPropertyName("updatedAt")] DateTime? UpdatedAt);
 
-public sealed record UserUpsertRequest(
+/// <summary>
+/// A soft-deleted user (Phase 7).
+/// </summary>
+public sealed record DeletedUserListItemDto(
+    [property: JsonPropertyName("id")] Guid Id,
     [property: JsonPropertyName("fullName")] string FullName,
+    [property: JsonPropertyName("email")] string Email,
+    [property: JsonPropertyName("phoneNumber")] string PhoneNumber,
+    [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
+    [property: JsonPropertyName("deletedAt")] DateTime? DeletedAt);
+
+public sealed record UserUpsertRequest(    [property: JsonPropertyName("fullName")] string FullName,
     [property: JsonPropertyName("email")] string Email,
     [property: JsonPropertyName("phoneNumber")] string PhoneNumber,
     [property: JsonPropertyName("dateOfBirth")] DateOnly? DateOfBirth,

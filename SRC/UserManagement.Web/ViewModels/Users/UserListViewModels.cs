@@ -65,6 +65,42 @@ public class UserListViewModel
 }
 
 /// <summary>
+/// The view model of the deleted-users page (Phase 7) — the way back to a
+/// soft-deleted record.
+/// </summary>
+public class DeletedUserListViewModel
+{
+    public int Page { get; set; } = 1;
+
+    public int PageSize { get; set; } = 10;
+
+    public PagedResultDto<DeletedUserListItemDto>? Result { get; set; }
+
+    public string? ErrorMessage { get; set; }
+
+    /// <summary>Page numbers to display around the current page.</summary>
+    public IReadOnlyList<int> PageNumbers
+    {
+        get
+        {
+            if (Result is null) return Array.Empty<int>();
+            var total = Result.TotalPages;
+            if (total <= 7) return Enumerable.Range(1, total).ToList();
+
+            var start = Math.Max(1, Page - 2);
+            var end = Math.Min(total, Page + 2);
+            return Enumerable.Range(start, end - start + 1).ToList();
+        }
+    }
+
+    public bool HasPrev => Result is not null && Page > 1;
+
+    public bool HasNext => Result is not null && Page < Result.TotalPages;
+
+    public string BuildQueryString(int newPage) => $"?page={newPage}&pageSize={PageSize}";
+}
+
+/// <summary>
 /// SCR-03/04: backing view model for the create/edit form.
 /// </summary>
 public class UserFormViewModel

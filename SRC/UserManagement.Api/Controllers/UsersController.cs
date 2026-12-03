@@ -84,6 +84,22 @@ public class UsersController : AppControllerBase
         return Ok(result);
     }
 
+    // API-01b
+    //
+    // The soft-deleted users (Phase 7). ADMIN ONLY: the listing holds the records
+    // that were deleted, and it is what makes the restore reachable.
+    [HttpGet("deleted")]
+    [Authorize(Policy = AppPolicies.AdminOnly)]
+    [ProducesResponseType(typeof(PagedResultDto<DeletedUserListItemDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<PagedResultDto<DeletedUserListItemDto>>> ListDeleted(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 10,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _users.GetPagedDeletedAsync(page, pageSize, cancellationToken);
+        return Ok(result);
+    }
+
     // API-02
     [HttpGet("{id:guid}", Name = "GetUserById")]
     [ProducesResponseType(typeof(UserDetailDto), StatusCodes.Status200OK)]

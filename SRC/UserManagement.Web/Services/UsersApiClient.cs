@@ -30,6 +30,19 @@ public interface IUsersApiClient
 
     Task<ApiResult> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Undoes a soft-delete: the user becomes active again and the quarantined
+    /// identity documents are restored (Phase 7).
+    /// </summary>
+    Task<ApiResult> RestoreAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lists the soft-deleted users (Phase 7). The listing is what makes the
+    /// restore reachable from the UI.
+    /// </summary>
+    Task<ApiResult<PagedResultDto<DeletedUserListItemDto>>> ListDeletedAsync(
+        int page, int pageSize, CancellationToken cancellationToken = default);
+
     // Identity documents
 
     Task<ApiResult<IReadOnlyList<IdentityDocumentListItemDto>>> ListDocumentsAsync(
@@ -196,6 +209,19 @@ public class UsersApiClient : IUsersApiClient
         var response = await SendNoBodyAsync(HttpMethod.Delete, $"api/v1/users/{id}", cancellationToken);
         return await ReadNoBodyAsync(response);
     }
+
+    /// <inheritdoc />
+    public async Task<ApiResult> RestoreAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var response = await SendNoBodyAsync(HttpMethod.Post, $"api/v1/users/{id}/restore", cancellationToken);
+        return await ReadNoBodyAsync(response);
+    }
+
+    /// <inheritdoc />
+    public Task<ApiResult<PagedResultDto<DeletedUserListItemDto>>> ListDeletedAsync(
+        int page, int pageSize, CancellationToken cancellationToken = default)
+        => GetJsonAsync<PagedResultDto<DeletedUserListItemDto>>(
+            $"api/v1/users/deleted?page={page}&pageSize={pageSize}", cancellationToken);
 
     // ============== IDENTITY DOCUMENTS ==============
 

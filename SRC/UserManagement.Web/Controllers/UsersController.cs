@@ -630,6 +630,75 @@ public class UsersController : Controller
         return RedirectToAction(nameof(Index));
     }
 
+    // =================== SCR-05b: the deleted users (restore) ===================
+
+    /// <summary>
+    /// Lists the soft-deleted users so that they can be restored.
+    /// </summary>
+    /// <remarks>
+    /// The soft-delete is reversible (Phase 2), but a reversible action that nobody
+    /// can reach is not really reversible. This page is the way back.
+    /// </remarks>
+    [HttpGet("Deleted")]
+    public async Task<IActionResult> Deleted(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 10,
+        CancellationToken cancellationToken = default)
+    {
+        var model = new DeletedUserListViewModel { Page = page, PageSize = pageSize };
+
+        try
+        {
+            var result = await _api.ListDeletedAsync(page, pageSize, cancellationToken);
+            if (result.IsSuccess)
+            {
+                model.Result = result.Value;
+            }
+            else
+            {
+                model.ErrorMessage = result.GetDisplayMessage();
+            }
+        }
+        catch (ApiTransportException ex)
+        {
+            _logger.LogWarning(ex, "The deleted-user listing could not be loaded.");
+            model.ErrorMessage = ex.Message;
+        }
+
+        return View(model);
+    }
+
+    // =================== SCR-05c: Restore ===================
+    /// <summary>
+    /// Undoes a soft-delete. The API quarantines the identity documents of a
+    /// deleted person instead of destroying them, so the restore brings them back
+    /// too.
+    /// </summary>
+    [HttpPost("Restore/{id:guid}")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Restore(Guid id, [FromForm] string? returnUrl, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var result = await _api.RestoreAsync(id, cancellationToken);
+            if (result.IsSuccess)
+            {
+                TempData["Toast"] = "Đã khôi phục người dùng.";
+                var safe = SanitizeReturnUrl(returnUrl);
+                if (!string.IsNullOrEmpty(safe)) return Redirect(safe);
+                return RedirectToAction(nameof(Index));
+            }
+            TempData["Error"] = result.GetDisplayMessage();
+        }
+        catch (ApiTransportException ex)
+        {
+            TempData["Error"] = ex.Message;
+        }
+        var safe2 = SanitizeReturnUrl(returnUrl);
+        if (!string.IsNullOrEmpty(safe2)) return Redirect(safe2);
+        return RedirectToAction(nameof(Index));
+    }
+
     // =================== helpers ===================
 
     /// <summary>

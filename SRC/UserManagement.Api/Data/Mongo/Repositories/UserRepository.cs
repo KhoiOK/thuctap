@@ -199,6 +199,43 @@ public sealed class UserRepository : IUserRepository
         => await _users.CountDocumentsAsync(ActiveFilter, cancellationToken: cancellationToken);
 
     /// <summary>
+    /// Returns a page of the soft-deleted users (Phase 7).
+    /// </summary>
+    /// <remarks>
+    /// The filter is the exact OPPOSITE of <see cref="ActiveFilter"/>: only the
+    /// deleted records, and the "deleted at" stamp is part of the projection so the
+    /// operator can see WHEN the record was deleted.
+    /// </remarks>
+    public async Task<(IReadOnlyList<User> Items, long TotalItems)> GetPagedDeletedAsync(
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        var filter = Builders<UserDocument>.Filter.Eq(u => u.IsDeleted, true);
+
+        var totalItems = await _users.CountDocumentsAsync(filter, cancellationToken: cancellationToken);
+
+        var projection = Builders<UserDocument>.Projection
+            .Include(u => u.Id)
+            .Include(u => u.FullName)
+            .Include(u => u.Email)
+            .Include(u => u.PhoneNumber)
+            .Include(u => u.CreatedAt)
+            .Include(u => u.DeletedAt);
+
+        var documents = await _users
+            .Find(filter)
+            .SortByDescending(u => u.DeletedAt)
+            .Skip((page - 1) * pageSize)
+            .Limit(pageSize)
+            .Project<UserDocument>(projection)
+            .ToListAsync(cancellationToken);
+
+        var items = documents.Select(d => d.ToEntity()).ToList();
+        return (items, totalItems);
+    }
+
+    /// <summary>
     /// Builds the keyword filter. It mirrors the EF Core predicate
     /// <c>FullNameSearch.Contains(norm) || Email.Contains(norm) || PhoneNumber == norm
     /// || PhoneNumber.Contains(norm) || phoneCandidates.Contains(PhoneNumber)

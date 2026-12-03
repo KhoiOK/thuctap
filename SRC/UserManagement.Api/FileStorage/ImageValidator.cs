@@ -167,6 +167,21 @@ public class ImageValidator
                     415);
             }
 
+            // The same problem exists for a JPEG, and SkiaSharp is even more
+            // forgiving there: it decodes a JPEG whose entropy-coded data was cut
+            // short and returns a bitmap with the RIGHT dimensions, so the corrupt
+            // file would silently reach the OCR engine (and the CDN).
+            //
+            // A well-formed JPEG ends with the EOI marker (FF D9). Without it the
+            // file was truncated. The marker is checked on the raw bytes, so no
+            // decode is needed for the decision.
+            if (canonicalFormat == "jpg" && !HasJpegEndMarker(bytes))
+            {
+                return ImageValidationResult.Invalid(
+                    "File ảnh bị hỏng hoặc có nội dung không hợp lệ.",
+                    415);
+            }
+
             if (bitmap.Width > _maxPixelSize || bitmap.Height > _maxPixelSize)
             {
                 return ImageValidationResult.Invalid(
@@ -371,5 +386,44 @@ public class ImageValidator
             && tail[5] == (byte)'E'
             && tail[6] == (byte)'N'
             && tail[7] == (byte)'D';
+    }
+
+    /// <summary>
+    /// Checks that the JPEG ends with the EOI marker (FF D9).
+    /// </summary>
+    /// <remarks>
+    /// A JPEG file ends with the "End Of Image" marker. The file may carry trailing
+    /// bytes after it (some encoders append metadata), so the marker is searched from
+    /// the end rather than only checked at the very last position.
+    ///
+    /// The scan is bounded: at most the last 64 bytes are examined, and a 0xFF byte
+    /// that is followed by 0x00 is a stuffed byte (the byte stuffing of the entropy
+    /// stream) and not a marker.
+    /// </remarks>
+    private static bool HasJpegEndMarker(byte[] bytes)
+    {
+        const int searchWindow = 64;
+
+        var start = Math.Max(0, bytes.Length - searchWindow);
+        for (var i = bytes.Length - 2; i >= start; i--)
+        {
+            if (bytes[i] != 0xFF)
+            {
+                continue;
+            }
+
+            // 0xFF 0x00 is a stuffed 0xFF inside the entropy stream, not a marker.
+            if (bytes[i + 1] == 0x00)
+            {
+                continue;
+            }
+
+            if (bytes[i + 1] == 0xD9)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -10,6 +10,13 @@ public interface IUserService
 {
     Task<PagedResultDto<UserListItemDto>> GetPagedAsync(UserListQuery query, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Returns the soft-deleted users (Phase 7). The listing is what makes the
+    /// restore reachable: without it a deleted record is invisible.
+    /// </summary>
+    Task<PagedResultDto<DeletedUserListItemDto>> GetPagedDeletedAsync(
+        int page, int pageSize, CancellationToken cancellationToken = default);
+
     Task<UserDetailDto> GetByIdAsync(Guid id, CancellationToken cancellationToken);
 
     Task<UserDetailDto> CreateAsync(UserUpsertRequest request, CancellationToken cancellationToken);

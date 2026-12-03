@@ -15,6 +15,18 @@ public sealed record UserListItemDto(
     DateTime CreatedAt);
 
 /// <summary>
+/// A soft-deleted user (Phase 7). It carries the moment of the deletion so the
+/// operator can see how long ago the record was deleted.
+/// </summary>
+public sealed record DeletedUserListItemDto(
+    Guid Id,
+    string FullName,
+    string Email,
+    string PhoneNumber,
+    DateTime CreatedAt,
+    DateTime? DeletedAt);
+
+/// <summary>
 /// Detailed user representation used in detail/create/update responses (API-02/03/04).
 /// The <see cref="IdentityDocuments"/> collection is empty for create responses and
 /// always non-null otherwise.
