@@ -1,0 +1,205 @@
+@model UserManagement.Web.ViewModels.Users.FileStorageAdminViewModel
+@{
+    ViewData["Title"] = "Đối soát file lưu trữ";
+    var report = Model.Report;
+}
+
+<div class="page-head flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+    <div class="min-w-0">
+        <h1 class="page-title text-balance">Đối soát file lưu trữ</h1>
+        <p class="page-subtitle">
+            @if (report is not null)
+            {
+                <span>
+                    Kiểm tra lần cuối:
+                    <strong class="font-semibold text-ink-700 dark:text-ink-200">
+                        @report.CheckedAtUtc.ToLocalTime().ToString("dd/MM/yyyy HH:mm")
+                    </strong>
+                </span>
+            }
+            else
+            {
+                <span>Báo cáo các ảnh nằm trên CDN mà không còn bản ghi nào tham chiếu tới.</span>
+            }
+        </p>
+    </div>
+    <div class="shrink-0">
+        <a asp-controller="FileStorageAdmin" asp-action="Index" class="btn btn-secondary w-full sm:w-auto">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                 stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-3-6.7" /><path d="M21 3v6h-6" />
+            </svg>
+            Đối soát lại
+        </a>
+    </div>
+</div>
+
+@* ---------------- Error ---------------- *@
+@if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+{
+    <div class="alert alert-error mb-6" role="alert">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10" /><path d="M12 8v4M12 16h.01" />
+        </svg>
+        <span>@Model.ErrorMessage</span>
+    </div>
+}
+
+@if (report is null)
+{
+    @* ---------------- Unavailable ---------------- *@
+    <div class="empty-state">
+        <div class="empty-state-icon">
+            <svg class="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2" />
+                <path d="M7 8h10M7 12h6" />
+            </svg>
+        </div>
+        <h2 class="empty-state-title">Chưa có báo cáo</h2>
+        <p class="empty-state-text">
+            Báo cáo đối soát cần liệt kê các ảnh trên Cloudinary, nên nó phụ thuộc vào
+            việc Cloudinary có cấu hình đúng hay không.
+        </p>
+    </div>
+}
+else
+{
+    @* ---------------- Stats ---------------- *@
+    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
+        <div class="stat-card">
+            <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                    <p class="stat-label">Ảnh mồ côi</p>
+                    <p class="stat-value">@report.OrphanCount.ToString("N0")</p>
+                </div>
+                <span class="stat-icon @(report.OrphanCount == 0
+                    ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400"
+                    : "bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400")">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+                        <path d="M12 9v4M12 17h.01" />
+                    </svg>
+                </span>
+            </div>
+        </div>
+
+        <div class="stat-card">
+            <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                    <p class="stat-label">Đang chờ xóa lại</p>
+                    <p class="stat-value">@report.PendingDeletionCount.ToString("N0")</p>
+                </div>
+                <span class="stat-icon bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" />
+                    </svg>
+                </span>
+            </div>
+        </div>
+
+        <div class="stat-card">
+            <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                    <p class="stat-label">Đã bỏ cuộc</p>
+                    <p class="stat-value">@report.AbandonedDeletionCount.ToString("N0")</p>
+                </div>
+                <span class="stat-icon bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10" /><path d="m15 9-6 6M9 9l6 6" />
+                    </svg>
+                </span>
+            </div>
+        </div>
+
+        <div class="stat-card">
+            <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                    <p class="stat-label">Ảnh đang được dùng</p>
+                    <p class="stat-value">@report.ReferencedAssetCount.ToString("N0")</p>
+                </div>
+                <span class="stat-icon bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M20 6 9 17l-5-5" />
+                    </svg>
+                </span>
+            </div>
+        </div>
+    </div>
+
+    @* ---------------- The orphans ---------------- *@
+    @if (report.OrphanCount == 0)
+    {
+        <div class="empty-state">
+            <div class="empty-state-icon">
+                <svg class="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 6 9 17l-5-5" />
+                </svg>
+            </div>
+            <h2 class="empty-state-title">Không có ảnh mồ côi</h2>
+            <p class="empty-state-text">
+                Mọi ảnh trên Cloudinary đều được một bản ghi đang hoạt động tham chiếu tới,
+                và không có lần xóa nào đang chờ.
+            </p>
+        </div>
+    }
+    else
+    {
+        <div class="card overflow-hidden">
+            <div class="card-header">
+                <h2 class="card-title">Danh sách ảnh mồ côi</h2>
+                <p class="card-subtitle">
+                    Mỗi dòng là một ảnh không còn bản ghi nào tham chiếu tới. Job nền sẽ tự
+                    xóa lại ảnh đang chờ; ảnh "đã bỏ cuộc" cần xóa thủ công.
+                </p>
+            </div>
+
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Public ID</th>
+                            <th scope="col">Trạng thái</th>
+                            <th scope="col" class="text-right">Dung lượng</th>
+                            <th scope="col">Chi tiết</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var orphan in report.Orphans)
+                        {
+                            <tr>
+                                <td>
+                                    <code class="text-xs">@orphan.PublicId</code>
+                                </td>
+                                <td>
+                                    <span class="badge @(orphan.Kind == "AbandonedDeletion"
+                                        ? "badge-danger"
+                                        : orphan.Kind == "PendingDeletion"
+                                            ? "badge-warning"
+                                            : "badge-neutral")">
+                                        @FileStorageAdminViewModel.KindLabel(orphan.Kind)
+                                    </span>
+                                </td>
+                                <td class="text-right tabular-nums">
+                                    @(orphan.Bytes > 0 ? (orphan.Bytes / 1024d).ToString("N0") + " KB" : "—")
+                                </td>
+                                <td class="text-sm text-ink-500 dark:text-ink-400">@orphan.Detail</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <p class="mt-4 text-xs text-ink-400 dark:text-ink-500">
+            Báo cáo chỉ liệt kê — nó không bao giờ xóa ảnh. Một ảnh mà bản ghi đang hoạt động
+            tham chiếu tới không bao giờ bị coi là mồ côi.
+        </p>
+    }
+}

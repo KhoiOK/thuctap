@@ -12,8 +12,6 @@ namespace UserManagement.Api.Ocr;
 /// </summary>
 public class OcrCleanupService : BackgroundService
 {
-    private static readonly TimeSpan Interval = TimeSpan.FromHours(1);
-
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly CloudinaryOptions _options;
     private readonly ILogger<OcrCleanupService> _logger;
@@ -27,6 +25,16 @@ public class OcrCleanupService : BackgroundService
         _options = options.Value;
         _logger = logger;
     }
+
+    /// <summary>
+    /// How often the job runs. The value is configurable (Phase 6, audit finding
+    /// P2-04) - the default is still one hour, but a deployment that wants the
+    /// temporary images gone faster can lower it without a code change.
+    /// </summary>
+    private TimeSpan Interval =>
+        _options.CleanupInterval > TimeSpan.Zero
+            ? _options.CleanupInterval
+            : TimeSpan.FromHours(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -72,7 +80,7 @@ public class OcrCleanupService : BackgroundService
     {
         using var scope = _scopeFactory.CreateScope();
         var scans = scope.ServiceProvider.GetRequiredService<IOcrExtractionResultRepository>();
-        var cloudinary = scope.ServiceProvider.GetRequiredService<ICloudinaryStorage>();
+        var deletions = scope.ServiceProvider.GetRequiredService<IFileDeletionService>();
         var time = scope.ServiceProvider.GetRequiredService<TimeProvider>();
 
         var now = time.GetUtcNow().UtcDateTime;
@@ -95,11 +103,20 @@ public class OcrCleanupService : BackgroundService
         // expiry date so the next run of this job retries them - marking them as
         // "Expired" while the image is still on the CDN would leak the image forever
         // (BR-16: a failed delete must never be silently forgotten).
+        //
+        // Phase 6: the delete goes through the durable queue. A failed delete is now
+        // ALSO retried by the file-deletion job, so even a job that stops running
+        // cannot lose the obligation.
         var failedIds = new HashSet<string>(StringComparer.Ordinal);
 
         if (publicIds.Count > 0)
         {
-            var failed = await cloudinary.DeleteAsync(publicIds, cancellationToken);
+            var failed = await deletions.DeleteManyAsync(
+                publicIds,
+                FileDeletionService.ReasonUploadCompensation,
+                ownerId: null,
+                cancellationToken);
+
             foreach (var id in failed)
             {
                 _logger.LogWarning("Expired Cloudinary asset {PublicId} could not be deleted.", id);

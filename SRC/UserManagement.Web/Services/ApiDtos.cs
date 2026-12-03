@@ -55,6 +55,39 @@ public sealed record UserUpsertRequest(
     [property: JsonPropertyName("address")] string? Address);
 
 /// <summary>
+/// One asset that lives on the CDN but is not referenced by any live record (Phase 6).
+/// </summary>
+/// <remarks>
+/// The DTO carries the **public id** and a technical kind. It never carries a name, a
+/// document number, a date of birth or any other personal data - the report is about
+/// assets, not about people.
+/// </remarks>
+public sealed record OrphanedAssetDto(
+    [property: JsonPropertyName("publicId")] string PublicId,
+    [property: JsonPropertyName("kind")] string Kind,
+    [property: JsonPropertyName("bytes")] long Bytes,
+    [property: JsonPropertyName("detail")] string Detail);
+
+/// <summary>
+/// The reconciliation report of the file storage (Phase 6, API-14).
+/// </summary>
+public sealed record FileReconciliationDto(
+    [property: JsonPropertyName("checkedAtUtc")] DateTime CheckedAtUtc,
+    [property: JsonPropertyName("referencedAssetCount")] int ReferencedAssetCount,
+    [property: JsonPropertyName("pendingDeletionCount")] long PendingDeletionCount,
+    [property: JsonPropertyName("abandonedDeletionCount")] long AbandonedDeletionCount,
+    [property: JsonPropertyName("orphanCount")] int OrphanCount,
+    [property: JsonPropertyName("orphans")] IReadOnlyList<OrphanedAssetDto> Orphans);
+
+/// <summary>
+/// The counters of the durable deletion queue (Phase 6, API-15).
+/// </summary>
+public sealed record FileStorageQueueStatusDto(
+    [property: JsonPropertyName("configured")] bool Configured,
+    [property: JsonPropertyName("pendingDeletions")] long PendingDeletions,
+    [property: JsonPropertyName("abandonedDeletions")] long AbandonedDeletions);
+
+/// <summary>
 /// Parsed RFC 7807 Problem Details. <see cref="Errors"/> holds field-level validation
 /// errors keyed by the API's camelCase field name (e.g. "email", "phoneNumber").
 /// </summary>

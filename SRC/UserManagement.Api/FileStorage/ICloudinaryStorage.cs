@@ -63,7 +63,35 @@ public interface ICloudinaryStorage
     /// the image proxy (API-10) which streams the image through the API.
     /// </summary>
     Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Lists the assets that live under the given folder (Phase 6).
+    ///
+    /// <para>
+    /// It is used by the reconciliation job to answer the question "which images are
+    /// on the CDN but not referenced by any database record any more?". Without it an
+    /// orphaned PII copy is invisible - the database does not point at it, so nothing
+    /// reports it.
+    /// </para>
+    ///
+    /// <para>
+    /// Returns an empty list when the listing is not supported by the account or when
+    /// it fails: the reconciliation is a diagnostic, and a broken listing must not
+    /// break the application.
+    /// </para>
+    /// </summary>
+    Task<IReadOnlyList<CloudinaryAssetInfo>> ListAssetsAsync(
+        string folder,
+        int maxResults = 200,
+        CancellationToken cancellationToken = default);
 }
+
+/// <summary>Metadata of one asset that lives on the CDN.</summary>
+public sealed record CloudinaryAssetInfo(
+    string PublicId,
+    string? Format,
+    long Bytes,
+    DateTimeOffset? CreatedAt);
 
 /// <summary>Bytes and metadata of a downloaded Cloudinary asset.</summary>
 public sealed record CloudinaryDownloadResult(

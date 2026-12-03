@@ -59,6 +59,13 @@ public sealed class MongoDbContext : IMongoDbContext
     /// </summary>
     public const string IdempotencyRecordsCollection = "idempotencyRecords";
 
+    /// <summary>
+    /// Name of the collection holding the asset deletions that have not been completed
+    /// yet. It makes a failed Cloudinary delete durable and therefore retryable
+    /// (Phase 6).
+    /// </summary>
+    public const string PendingFileDeletionsCollection = "pendingFileDeletions";
+
     private readonly IMongoDatabase _database;
 
     public MongoDbContext(IMongoClient client, MongoDbOptions options)
@@ -92,6 +99,7 @@ public sealed class MongoDbContext : IMongoDbContext
         var t when t == typeof(Documents.AuditLogDocument) => AuditLogsCollection,
         var t when t == typeof(Documents.DeletedIdentityDocumentDocument) => DeletedIdentityDocumentsCollection,
         var t when t == typeof(Documents.IdempotencyRecordDocument) => IdempotencyRecordsCollection,
+        var t when t == typeof(Documents.PendingFileDeletionDocument) => PendingFileDeletionsCollection,
         _ => throw new InvalidOperationException($"No MongoDB collection is mapped for {typeof(TDocument).Name}.")
     };
 }

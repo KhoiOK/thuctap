@@ -197,6 +197,11 @@ public class BrowserTestHarness : IAsyncLifetime, IDisposable
             name: "default",
             pattern: "{controller=Users}/{action=Index}/{id?}");
 
+        // The controllers that carry an explicit [Route] attribute (the file-storage
+        // administration page of Phase 6) are reachable only through the attribute
+        // routing, so the endpoint map has to know about them too.
+        webApp.MapControllers();
+
         _webHost = webApp;
         await webApp.StartAsync();
 

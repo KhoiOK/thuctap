@@ -52,7 +52,7 @@ public class Phase2DataIntegrityTests : MongoTestBase
             Quarantine,
             AuditLogs,
             new MongoTransactionRunner(Client, NullLogger<MongoTransactionRunner>.Instance),
-            _cloudinary,
+            new TestFileDeletionService(_cloudinary),
             _actor,
             NullLogger<UserService>.Instance,
             TimeProvider.System);
@@ -163,7 +163,7 @@ public class Phase2DataIntegrityTests : MongoTestBase
         var sut = new UserService(
             Users, Documents, failingScans, Quarantine, AuditLogs,
             new MongoTransactionRunner(Client, NullLogger<MongoTransactionRunner>.Instance),
-            _cloudinary, _actor, NullLogger<UserService>.Instance, TimeProvider.System);
+            new TestFileDeletionService(_cloudinary), _actor, NullLogger<UserService>.Instance, TimeProvider.System);
 
         var act = async () => await sut.SoftDeleteAsync(user.Id, CancellationToken.None);
         await act.Should().ThrowAsync<IOException>();
@@ -188,7 +188,7 @@ public class Phase2DataIntegrityTests : MongoTestBase
         var sut = new UserService(
             Users, Documents, failingScans, Quarantine, AuditLogs,
             new MongoTransactionRunner(Client, NullLogger<MongoTransactionRunner>.Instance),
-            _cloudinary, _actor, NullLogger<UserService>.Instance, TimeProvider.System);
+            new TestFileDeletionService(_cloudinary), _actor, NullLogger<UserService>.Instance, TimeProvider.System);
 
         var act = async () => await sut.SoftDeleteAsync(user.Id, CancellationToken.None);
         await act.Should().ThrowAsync<IOException>();

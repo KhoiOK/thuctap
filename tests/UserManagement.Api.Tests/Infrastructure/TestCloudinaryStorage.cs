@@ -89,4 +89,19 @@ internal sealed class TestCloudinaryStorage : ICloudinaryStorage
         return Task.FromResult<CloudinaryDownloadResult?>(
             new CloudinaryDownloadResult(stream, "image/jpeg", bytes.Length, 1));
     }
+
+    public Task<IReadOnlyList<CloudinaryAssetInfo>> ListAssetsAsync(
+        string folder,
+        int maxResults = 200,
+        CancellationToken cancellationToken = default)
+    {
+        var prefix = string.IsNullOrWhiteSpace(folder) ? string.Empty : folder.Trim('/') + "/";
+
+        var assets = _assets.Keys
+            .Where(id => id.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(id => new CloudinaryAssetInfo(id, "jpg", _assets[id].Length, null))
+            .ToList();
+
+        return Task.FromResult<IReadOnlyList<CloudinaryAssetInfo>>(assets);
+    }
 }

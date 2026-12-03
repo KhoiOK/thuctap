@@ -4,6 +4,8 @@
     // Only the "list" entry should be highlighted as active on the Users section.
     bool isUsersSection = controller == "Users" && action != "Create";
     bool isCreateSection = controller == "Users" && action == "Create";
+    // Phase 6: the file-storage reconciliation page.
+    bool isFileStorageSection = controller == "FileStorageAdmin";
     string NavClass(bool active) => active ? "sidebar-link is-active" : "sidebar-link";
 
     // PHASE 1: the identity of the signed-in operator.
@@ -88,6 +90,18 @@
                     <line x1="19" y1="8" x2="19" y2="14" /><line x1="22" y1="11" x2="16" y2="11" />
                 </svg>
                 <span class="sidebar-link-label">Thêm người dùng</span>
+            </a>
+
+            <p class="sidebar-nav-label">Vận hành</p>
+            <a asp-controller="FileStorageAdmin" asp-action="Index" class="@NavClass(isFileStorageSection)"
+               aria-current="@(isFileStorageSection ? "page" : null)"
+               title="Đối soát ảnh trên CDN với các bản ghi đang hoạt động">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2" />
+                    <path d="M7 8h10M7 12h6" />
+                </svg>
+                <span class="sidebar-link-label">Đối soát file</span>
             </a>
 
             <p class="sidebar-nav-label">Tài liệu</p>

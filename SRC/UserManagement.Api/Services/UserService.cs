@@ -28,7 +28,7 @@ public class UserService : IUserService
     private readonly IDeletedIdentityDocumentRepository _quarantine;
     private readonly IAuditLogRepository _auditLog;
     private readonly IMongoTransactionRunner _transactions;
-    private readonly ICloudinaryStorage _cloudinary;
+    private readonly IFileDeletionService _deletions;
     private readonly ICurrentActorAccessor _currentActor;
     private readonly ILogger<UserService> _logger;
     private readonly TimeProvider _time;
@@ -40,7 +40,7 @@ public class UserService : IUserService
         IDeletedIdentityDocumentRepository quarantine,
         IAuditLogRepository auditLog,
         IMongoTransactionRunner transactions,
-        ICloudinaryStorage cloudinary,
+        IFileDeletionService deletions,
         ICurrentActorAccessor currentActor,
         ILogger<UserService> logger,
         TimeProvider time)
@@ -51,7 +51,7 @@ public class UserService : IUserService
         _quarantine = quarantine;
         _auditLog = auditLog;
         _transactions = transactions;
-        _cloudinary = cloudinary;
+        _deletions = deletions;
         _currentActor = currentActor;
         _logger = logger;
         _time = time;
@@ -368,21 +368,24 @@ public class UserService : IUserService
         // The images are deleted AFTER the database change: the database is the source
         // of truth, and an image that survives is recoverable while a database row that
         // is gone is not.
-        foreach (var publicId in imagePublicIds)
+        //
+        // Phase 6: the deletion goes through the durable queue. A Cloudinary outage
+        // during a soft-delete used to leave a permanent copy of the identity
+        // documents on the CDN with nothing pointing at it; now it leaves a retry
+        // record that the background job discharges.
+        try
         {
-            try
-            {
-                var failed = await _cloudinary.DeleteAsync(new[] { publicId }, CancellationToken.None);
-                if (failed.Count > 0)
-                {
-                    _logger.LogWarning("Cloudinary asset {PublicId} could not be deleted while soft-deleting user {UserId}.",
-                        publicId, id);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to delete Cloudinary asset {PublicId} while soft-deleting user {UserId}.", publicId, id);
-            }
+            await _deletions.DeleteManyAsync(
+                imagePublicIds,
+                FileDeletionService.ReasonUserSoftDelete,
+                user.Id,
+                CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "The assets of the soft-deleted user {UserId} could not be queued for deletion.",
+                user.Id);
         }
 
         return userMarked;

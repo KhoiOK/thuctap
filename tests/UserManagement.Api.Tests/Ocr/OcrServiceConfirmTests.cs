@@ -95,6 +95,16 @@ public class OcrServiceConfirmTests : MongoTestBase
             return Task.FromResult<CloudinaryDownloadResult?>(
                 new CloudinaryDownloadResult(new MemoryStream(bytes), "image/jpeg", bytes.Length, 1));
         }
+
+        public Task<IReadOnlyList<CloudinaryAssetInfo>> ListAssetsAsync(
+            string folder, int maxResults = 200, CancellationToken cancellationToken = default)
+        {
+            var assets = _assets.Keys
+                .Select(id => new CloudinaryAssetInfo(id, "jpg", _assets[id].Length, null))
+                .ToList();
+
+            return Task.FromResult<IReadOnlyList<CloudinaryAssetInfo>>(assets);
+        }
     }
 
     /// <summary>An OCR engine double that is never actually called by the confirm flow.</summary>
@@ -121,6 +131,7 @@ public class OcrServiceConfirmTests : MongoTestBase
             transactions,
             new StubOcrClient(),
             cloudinary,
+            new TestFileDeletionService(cloudinary),
             new OcrNormalizer(Options.Create(new OcrOptions { Enabled = true }), TimeProvider.System),
             new UserManagement.Api.FileStorage.ImageValidator(
                 Options.Create(new FileStorageOptions

@@ -64,6 +64,18 @@ public class CloudinaryOptions
     /// </summary>
     public TimeSpan TemporaryImageLifetime { get; set; } = TimeSpan.FromHours(24);
 
+    /// <summary>
+    /// How often the cleanup job that removes the expired temporary images runs
+    /// (Phase 6, audit finding P2-04).
+    /// </summary>
+    /// <remarks>
+    /// The interval used to be a hard-coded <c>TimeSpan.FromHours(1)</c> inside the
+    /// job. A deployment that stores the temporary images in a different region, or
+    /// that has to satisfy a shorter retention, had to change the code and rebuild
+    /// the image. It is a setting now.
+    /// </remarks>
+    public TimeSpan CleanupInterval { get; set; } = TimeSpan.FromHours(1);
+
     /// <summary>Timeout for calls to the Cloudinary API.</summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(30);
 

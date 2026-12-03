@@ -506,9 +506,12 @@ Thêm `strip_metadata` để loại bỏ EXIF/GPS khỏi ảnh public.
 
 Khi xóa giấy tờ hoặc User:
 
-1. Xóa bản ghi database (theo quy tắc hiện tại: DB trước, tài nguyên sau).
-2. Gọi Cloudinary `destroy` cho từng `public_id`.
-3. **Lỗi xóa Cloudinary chỉ ghi log**, không rollback database (BR-05, API-Spec §4).
+1. **Ghi nghĩa vụ xóa vào hàng đợi bền vững `pendingFileDeletions`** (Phase 6) — trạng thái `Uploaded` của vòng đời file.
+2. Xóa bản ghi database (theo quy tắc hiện tại: DB trước, tài nguyên sau).
+3. Gọi Cloudinary `destroy` cho từng `public_id`.
+4. Nếu xóa thành công, xóa bản ghi khỏi hàng đợi. Nếu thất bại, **giữ bản ghi lại** — job nền `FileDeletionRetryService` sẽ thử lại (BR-05, API-Spec §4, PHASE-6-FILE-STORAGE.md §3.1).
+
+> **Phase 6.** Trước đây bước 3-4 chỉ ghi log. Một sự cố Cloudinary trong lúc xóa để lại một bản sao vĩnh viễn của giấy tờ tùy thân trên CDN, không bản ghi nào trỏ tới và không có gì dọn được. Nay nghĩa vụ xóa là **bền vững**: nó được ghi vào MongoDB *trước* khi thử xóa, nên không thể bị mất do crash hay restart.
 
 Dùng API `delete_resources` với `invalidate: true` để xóa cả CDN cache:
 
@@ -846,6 +849,31 @@ Lưu lịch sử mỗi lần quét, phục vụ truy vết và cải thiện mô
 Các index hiện có giữ nguyên (chuyển sang partial unique index):
 `UX_IdentityDocuments_UserId_DocumentType`, `UX_IdentityDocuments_Type_Number`.
 
+### 6.3b. Collection `pendingFileDeletions` (Phase 6)
+
+Hàng đợi bền vững của các lần xóa ảnh **chưa** hoàn tất. Mỗi document là một ảnh
+đang nợ xóa.
+
+| Trường | Kiểu | Ý nghĩa |
+|---|---|---|
+| `_id` | Guid | Khóa chính |
+| `PublicId` | string | `public_id` của ảnh cần xóa |
+| `PublicIdKey` | string | **Unique** — làm cho hàng đợi idempotent |
+| `Reason` | string | `DocumentDelete` / `DocumentReplace` / `UserSoftDelete` / `UploadCompensation` |
+| `OwnerId` | Guid? | Id của bản ghi đã sở hữu ảnh (chỉ là id, **không** chứa dữ liệu cá nhân) |
+| `CreatedAt` | DateTime | Khi nghĩa vụ xóa được ghi |
+| `LastAttemptAt` | DateTime? | Lần thử gần nhất |
+| `AttemptCount` | int | Số lần đã thử |
+| `LastError` | string? | Lỗi kỹ thuật của lần thử gần nhất |
+| `AbandonedAt` | DateTime? | Đã từ bỏ — không thử lại nữa, nhưng **vẫn còn** để báo cáo đối soát vẫn thấy |
+
+Index:
+
+| Index | Loại | Mô tả |
+|---|---|---|
+| `UX_PendingFileDeletions_PublicIdKey` | Unique | Bắt buộc — hai đường xóa chạy song song không được tạo hai bản ghi cho cùng một ảnh |
+| `IX_PendingFileDeletions_AbandonedAt_CreatedAt` | Compound | Job thử lại đọc các bản ghi chưa bị từ bỏ, cũ nhất trước |
+
 ### 6.4. Migration
 
 > **Lưu ý (v2.0):** Không còn EF Core migration. Dữ liệu được chuyển bằng công cụ
@@ -1017,8 +1045,11 @@ Bổ sung vào `SRS.md` §5:
 
 - Xóa giấy tờ → xóa ảnh trên Cloudinary.
 - Xóa User → xóa toàn bộ ảnh của các giấy tờ thuộc User.
-- Lỗi xóa Cloudinary → ghi log, không rollback database.
+- Lỗi xóa Cloudinary → **ghi vào hàng đợi bền vững `pendingFileDeletions`** và **không** rollback database. Job nền thử lại (Phase 6).
 - Ảnh bị thay thế → `AutoInvalidate` để CDN không còn serve bản cũ.
+- Báo cáo đối soát phải liệt kê mọi ảnh mồ côi (`GET /admin/file-storage/reconciliation`).
+
+> **Phase 6 — thay đổi.** "Ghi log" đã được thay bằng "ghi vào hàng đợi bền vững". Một nghĩa vụ xóa chỉ được coi là đã xong khi ảnh thực sự biến mất khỏi CDN; nếu không, ảnh vẫn nằm đó nhưng không ai trỏ tới — tức là một bản sao vĩnh viễn của giấy tờ tùy thân mà không ai dọn được. Chi tiết: `docs/PHASE-6-FILE-STORAGE.md`.
 
 ### BR-17 – Quyền truy cập ảnh
 

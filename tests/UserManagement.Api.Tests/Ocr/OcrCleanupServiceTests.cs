@@ -67,6 +67,12 @@ public class OcrCleanupServiceTests : MongoTestBase
 
         public Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, CancellationToken cancellationToken)
             => Task.FromResult<CloudinaryDownloadResult?>(null);
+
+        public Task<IReadOnlyList<CloudinaryAssetInfo>> ListAssetsAsync(
+            string folder,
+            int maxResults = 200,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<CloudinaryAssetInfo>>(Array.Empty<CloudinaryAssetInfo>());
     }
 
     /// <summary>
@@ -78,6 +84,11 @@ public class OcrCleanupServiceTests : MongoTestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<ICloudinaryStorage>(cloudinary);
+        services.AddSingleton<IFileDeletionService>(
+            new FileDeletionService(
+                cloudinary,
+                new PendingFileDeletionRepository(Context, TimeProvider.System),
+                NullLogger<FileDeletionService>.Instance));
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(Context);
         services.AddSingleton<IOcrExtractionResultRepository>(

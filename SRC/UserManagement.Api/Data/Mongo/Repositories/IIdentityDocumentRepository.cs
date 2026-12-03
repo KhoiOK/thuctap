@@ -47,4 +47,19 @@ public interface IIdentityDocumentRepository
     Task<IReadOnlyDictionary<Guid, long>> CountByUsersAsync(
         IReadOnlyCollection<Guid> userIds,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lists the documents of the users that are NOT soft-deleted, page by page.
+    /// Used by the file reconciliation (Phase 6) to find the assets that are on the
+    /// CDN but not referenced by any live record any more.
+    /// </summary>
+    /// <remarks>
+    /// The soft-deleted users are excluded on purpose: their assets are SUPPOSED to
+    /// be gone, so an asset that belongs to a soft-deleted user is an orphan and not a
+    /// false positive.
+    /// </remarks>
+    Task<IReadOnlyList<IdentityDocument>> ListLiveForReconciliationAsync(
+        int page = 1,
+        int pageSize = 100,
+        CancellationToken cancellationToken = default);
 }

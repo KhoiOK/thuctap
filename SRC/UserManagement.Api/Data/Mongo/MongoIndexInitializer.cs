@@ -65,6 +65,7 @@ public sealed class MongoIndexInitializer
         await EnsureOcrIndexesAsync(report, cancellationToken);
         await EnsureAccountIndexesAsync(report, cancellationToken);
         await EnsurePhase2IndexesAsync(report, cancellationToken);
+        await EnsurePhase6IndexesAsync(report, cancellationToken);
 
         if (!report.IsReady)
         {
@@ -326,8 +327,44 @@ public sealed class MongoIndexInitializer
     }
 
     /// <summary>
-    /// Creates one index and classifies the outcome. A REQUIRED index that fails is
-    /// recorded as "missing" as well, so the readiness probe reports it.
+    /// The indexes of the Phase 6 collection: the durable queue of the pending asset
+    /// deletions.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// UX_PendingFileDeletions_PublicIdKey - the idempotency of the queue. WITHOUT
+    /// this index two delete paths that race (or a retry that runs while the original
+    /// request is still in flight) would create two records for the same asset, and
+    /// the second one would stay in the queue forever because the first one already
+    /// removed it. It is REQUIRED for the same reason as the other unique indexes:
+    /// it enforces a business rule, not a performance hint.
+    /// </para>
+    /// <para>
+    /// IX_PendingFileDeletions_AbandonedAt_CreatedAt - drives the retry job, which
+    /// reads the records that were NOT abandoned, oldest first.
+    /// </para>
+    /// </remarks>
+    private async Task EnsurePhase6IndexesAsync(IndexHealthReport report, CancellationToken cancellationToken)
+    {
+        var pending = _context.GetCollection<PendingFileDeletionDocument>();
+
+        await CreateAsync(report, pending, new CreateIndexModel<PendingFileDeletionDocument>(
+            Builders<PendingFileDeletionDocument>.IndexKeys.Ascending(p => p.PublicIdKey),
+            new CreateIndexOptions<PendingFileDeletionDocument>
+            {
+                Name = "UX_PendingFileDeletions_PublicIdKey",
+                Unique = true
+            }), required: true, cancellationToken);
+
+        await CreateAsync(report, pending, new CreateIndexModel<PendingFileDeletionDocument>(
+            Builders<PendingFileDeletionDocument>.IndexKeys
+                .Ascending(p => p.AbandonedAt)
+                .Ascending(p => p.CreatedAt),
+            new CreateIndexOptions { Name = "IX_PendingFileDeletions_AbandonedAt_CreatedAt" }), required: false, cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates one index and classifies the outcome. A REQUIRED index that fails is    /// recorded as "missing" as well, so the readiness probe reports it.
     /// </summary>
     private async Task CreateAsync<T>(
         IndexHealthReport report,

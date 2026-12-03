@@ -445,6 +445,28 @@ collection) and drain it from a background job, exactly like the OCR cleanup job
 **Acceptance:** a Cloudinary outage during a delete leaves a durable retry record; after the
 outage the asset is removed; a reconciliation report lists orphans.
 
+**Resolution (Phase 6):** ✅ **Closed.** The durable queue is in place:
+
+* the new `pendingFileDeletions` collection holds one record per asset whose deletion
+  has not been completed. The record is written **before** the delete is attempted, so
+  a crash, a restart or an outage can never lose the obligation. The unique index on
+  the public id makes the queue idempotent;
+* `FileDeletionService` is the single path every delete goes through —
+  `IdentityDocumentService.DeleteAsync`, `UserService.SoftDeleteAsync`, the upload
+  compensation of `IdentityDocumentService` / `OcrService` and the OCR cleanup job.
+  A failed delete is a queued obligation, not a swallowed exception;
+* `FileDeletionRetryService` is a background job that drains the queue every 5
+  minutes. A record that exhausts its attempts is **abandoned** (not deleted) so that
+  it stays visible in the report;
+* `FileReconciliationService` produces the report: it lists the assets of the CDN
+  folder that no live record references, plus the pending and the abandoned
+  deletions. An asset that a live record references is **never** reported as an
+  orphan, and the report never deletes anything;
+* `GET /api/v1/admin/file-storage/reconciliation` exposes the report to an
+  administrator, `GET /api/v1/admin/file-storage/queue-status` the cheap counters.
+
+See `docs/PHASE-6-FILE-STORAGE.md` §3.
+
 ---
 
 ### P1-09 — `docs/` contains a large body of un-verified, partly contradictory documentation
@@ -570,6 +592,21 @@ no longer make the decoder allocate gigabytes. See `docs/PHASE-4-BACKEND.md` §2
 
 `private static readonly TimeSpan Interval = TimeSpan.FromHours(1);` — hard-coded, not
 configurable. A file orphaned by P1-08 has no cleanup path at all.
+
+**Resolution (Phase 6):** ✅ **Closed.** Both halves of the finding are addressed:
+
+* the interval is a **setting** now — `Cloudinary:CleanupInterval` (default 1 h). A
+  deployment that stores the temporary images in another region, or that has to
+  satisfy a shorter retention, no longer has to change the code and rebuild the
+  image;
+* the "only for OCR temp assets" half is gone: the OCR cleanup job now deletes through
+  the **durable queue** (`FileDeletionService`), and every other delete path of the
+  application — the identity document delete, the soft delete, the upload
+  compensation — uses the same queue. The retry job
+  (`FileDeletionRetryService`) therefore cleans up **every** kind of orphaned asset,
+  not only the temporary OCR ones.
+
+See `docs/PHASE-6-FILE-STORAGE.md` §3.5, §3.6.
 
 ---
 

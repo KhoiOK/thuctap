@@ -88,6 +88,21 @@ public interface IUsersApiClient
         string documentType,
         IFormFile? frontImage, IFormFile? backImage,
         CancellationToken cancellationToken = default);
+
+    // File storage (Phase 6)
+
+    /// <summary>
+    /// Fetches the reconciliation report of the file storage (API-14): the assets that
+    /// live on the CDN but are not referenced by any live record, plus the deletions
+    /// that are still queued. Returns <c>null</c> when the report is not available.
+    /// </summary>
+    Task<FileReconciliationDto?> GetReconciliationAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Fetches the counters of the durable deletion queue (API-15). Returns <c>null</c>
+    /// when the counters are not available.
+    /// </summary>
+    Task<FileStorageQueueStatusDto?> GetFileStorageQueueStatusAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -429,6 +444,26 @@ public class UsersApiClient : IUsersApiClient
                 return null;
             }
         }
+    }
+
+    // ============ File storage (Phase 6) ============
+
+    /// <inheritdoc />
+    public async Task<FileReconciliationDto?> GetReconciliationAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await GetJsonAsync<FileReconciliationDto>(
+            "api/v1/admin/file-storage/reconciliation", cancellationToken);
+
+        return result.IsSuccess ? result.Value : null;
+    }
+
+    /// <inheritdoc />
+    public async Task<FileStorageQueueStatusDto?> GetFileStorageQueueStatusAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await GetJsonAsync<FileStorageQueueStatusDto>(
+            "api/v1/admin/file-storage/queue-status", cancellationToken);
+
+        return result.IsSuccess ? result.Value : null;
     }
 
     /// <summary>

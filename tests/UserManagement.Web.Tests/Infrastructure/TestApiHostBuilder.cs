@@ -113,6 +113,15 @@ internal static class TestApiHostBuilder
         builder.Services.Configure<IdempotencyOptions>(builder.Configuration.GetSection(IdempotencyOptions.SectionName));
         builder.Services.AddScoped<IIdempotencyRepository, IdempotencyRepository>();
         builder.Services.AddScoped<IIdempotencyService, IdempotencyService>();
+
+        // Phase 6 - the durable queue of the pending asset deletions. They are part of
+        // UserService's / IdentityDocumentService's / OcrService's constructor, so
+        // the test host has to register them exactly like `Program.cs` does.
+        builder.Services.Configure<FileStorageMaintenanceOptions>(builder.Configuration.GetSection(FileStorageMaintenanceOptions.SectionName));
+        builder.Services.AddScoped<IPendingFileDeletionRepository, PendingFileDeletionRepository>();
+        builder.Services.AddScoped<IFileDeletionService, FileDeletionService>();
+        builder.Services.AddScoped<FileReconciliationService>();
+
         builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
         builder.Services.AddProblemDetails();
         builder.Services.AddScoped<ModelStateValidationFilter>();

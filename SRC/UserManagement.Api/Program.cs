@@ -216,6 +216,14 @@ builder.Services.Configure<IdempotencyOptions>(builder.Configuration.GetSection(
 builder.Services.AddScoped<IIdempotencyRepository, IdempotencyRepository>();
 builder.Services.AddScoped<IIdempotencyService, IdempotencyService>();
 
+// Phase 6 - the durable queue of the pending asset deletions. A Cloudinary delete
+// that fails is recorded here and retried by the background job, so an outage can
+// never leave a permanent copy of an identity document on the CDN.
+builder.Services.Configure<FileStorageMaintenanceOptions>(builder.Configuration.GetSection(FileStorageMaintenanceOptions.SectionName));
+builder.Services.AddScoped<IPendingFileDeletionRepository, PendingFileDeletionRepository>();
+builder.Services.AddScoped<IFileDeletionService, FileDeletionService>();
+builder.Services.AddScoped<FileReconciliationService>();
+
 // Domain services
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IUserService, UserService>();
@@ -289,6 +297,12 @@ builder.Services.AddSingleton<
 
 // Background job that removes the temporary OCR images after they expire (BR-15).
 builder.Services.AddHostedService<OcrCleanupService>();
+
+// Phase 6 - the background job that drains the durable queue of the pending asset
+// deletions (audit finding P1-08). It retries the deletions that could not be
+// completed, and it is the safety net behind the two delete paths of the
+// application.
+builder.Services.AddHostedService<FileDeletionRetryService>();
 
 // Kestrel / form options for large file uploads
 var maxRequestBodyBytes = builder.Configuration.GetValue<long?>("FileStorage:MaxRequestBodyBytes") ?? 11_534_336L;

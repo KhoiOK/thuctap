@@ -38,7 +38,7 @@ public class UserServiceTests : MongoTestBase
             Quarantine,
             AuditLogs,
             transactions,
-            _cloudinary,
+            new TestFileDeletionService(_cloudinary),
             _actor,
             NullLogger<UserService>.Instance,
             TimeProvider.System);

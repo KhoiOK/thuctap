@@ -63,6 +63,10 @@ public class OcrServicePreviewTests : MongoTestBase
 
         public Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, CancellationToken cancellationToken)
             => Task.FromResult<CloudinaryDownloadResult?>(null);
+
+        public Task<IReadOnlyList<CloudinaryAssetInfo>> ListAssetsAsync(
+            string folder, int maxResults = 200, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<CloudinaryAssetInfo>>(Array.Empty<CloudinaryAssetInfo>());
     }
 
     /// <summary>An OCR engine double that returns a fixed raw text.</summary>
@@ -120,6 +124,7 @@ public class OcrServicePreviewTests : MongoTestBase
             transactions,
             ocrClient,
             cloudinary,
+            new TestFileDeletionService(cloudinary),
             new OcrNormalizer(ocrOptions, TimeProvider.System),
             new ImageValidator(
                 Options.Create(new FileStorageOptions

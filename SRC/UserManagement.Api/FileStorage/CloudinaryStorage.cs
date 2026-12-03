@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.Options;
 
 namespace UserManagement.Api.FileStorage;
@@ -68,7 +69,12 @@ public class CloudinaryStorage : ICloudinaryStorage
         // side prefix) instead of being a random hash. It deliberately carries NO
         // extension: Cloudinary stores the format separately, and a public id that
         // already ends in ".png" would need a doubled extension in the delivery URL.
-        var assetName = $"{fileNamePrefix}-{Guid.NewGuid():N}";
+        //
+        // The prefix is NORMALIZED first (Phase 6): it comes from the caller and it
+        // ends up in the public id, which ends up in a URL and in a CDN path. An
+        // unsanitized prefix could inject a path segment, a query string or a
+        // control character into it.
+        var assetName = $"{NormalizeAssetPrefix(fileNamePrefix)}-{Guid.NewGuid():N}";
 
         // Cloudinary signs EVERY parameter sent in the body except `file`, `cloud_name`,
         // `resource_type` and `api_key`, and it verifies the exact `name=value` pairs.
@@ -390,8 +396,146 @@ public async Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, Canc
     return new CloudinaryDownloadResult(buffer, contentType, buffer.Length, 0);
 }
 
-    // =================== helpers ===================
+    // =================== List ===================
 
+    /// <summary>
+    /// Lists the assets under a folder through the Cloudinary "resources" admin API.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The endpoint is <c>GET /resources/image/{type}/{folder}</c> and it is signed
+    /// exactly like the other calls - the signature covers the query parameters
+    /// (<c>max_results</c>, <c>next_cursor</c>). It returns the assets of the given
+    /// delivery type, so the <c>authenticated</c> type must be passed when the secure
+    /// delivery is enabled - otherwise the listing would show nothing.
+    /// </para>
+    /// <para>
+    /// The method never throws. A failed listing is a diagnostic that could not be
+    /// produced, not a business failure, and it must not break the reconciliation job.
+    /// </para>
+    /// </remarks>
+    public async Task<IReadOnlyList<CloudinaryAssetInfo>> ListAssetsAsync(
+        string folder,
+        int maxResults = 200,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsConfigured)
+        {
+            return Array.Empty<CloudinaryAssetInfo>();
+        }
+
+        if (maxResults is <= 0 or > 500)
+        {
+            maxResults = 200;
+        }
+
+        var targetFolder = BuildFolderPath(folder);
+        var type = SecureDelivery ? "authenticated" : "upload";
+
+        try
+        {
+            var query = new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["max_results"] = maxResults.ToString(CultureInfo.InvariantCulture)
+            };
+
+            var signature = ComputeSignature(query);
+            var queryString = string.Join("&", query.Select(p => $"{p.Key}={p.Value}"))
+                             + $"&api_key={_options.ApiKey}&signature={signature}";
+
+            var path = $"v1_1/{_options.CloudName}/resources/image/{type}/{targetFolder}";
+
+            using var response = await _http.GetAsync(
+                $"https://api.cloudinary.com/{path}?{queryString}",
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning(
+                    "The Cloudinary asset listing of the folder {Folder} returned {Status}. The reconciliation report will be incomplete.",
+                    targetFolder,
+                    (int)response.StatusCode);
+                return Array.Empty<CloudinaryAssetInfo>();
+            }
+
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+
+            return ParseAssetList(body);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            _logger.LogWarning(ex, "The Cloudinary asset listing of the folder {Folder} failed.", targetFolder);
+            return Array.Empty<CloudinaryAssetInfo>();
+        }
+    }
+
+    /// <summary>
+    /// Parses the payload of the "resources" endpoint into the asset list.
+    /// </summary>
+    internal static IReadOnlyList<CloudinaryAssetInfo> ParseAssetList(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return Array.Empty<CloudinaryAssetInfo>();
+        }
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("resources", out var resources)
+                || resources.ValueKind != System.Text.Json.JsonValueKind.Array)
+            {
+                return Array.Empty<CloudinaryAssetInfo>();
+            }
+
+            var assets = new List<CloudinaryAssetInfo>();
+
+            foreach (var resource in resources.EnumerateArray())
+            {
+                if (resource.ValueKind != System.Text.Json.JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                if (!resource.TryGetProperty("public_id", out var publicId)
+                    || publicId.ValueKind != System.Text.Json.JsonValueKind.String)
+                {
+                    continue;
+                }
+
+                var format = resource.TryGetProperty("format", out var formatElement)
+                             && formatElement.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? formatElement.GetString()
+                    : null;
+
+                var bytes = resource.TryGetProperty("bytes", out var bytesElement)
+                            && bytesElement.ValueKind == System.Text.Json.JsonValueKind.Number
+                    ? bytesElement.GetInt64()
+                    : 0L;
+
+                DateTimeOffset? createdAt = null;
+                if (resource.TryGetProperty("created_at", out var createdElement)
+                    && createdElement.ValueKind == System.Text.Json.JsonValueKind.String
+                    && DateTimeOffset.TryParse(createdElement.GetString(), CultureInfo.InvariantCulture,
+                            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+                {
+                    createdAt = parsed;
+                }
+
+                assets.Add(new CloudinaryAssetInfo(publicId.GetString()!, format, bytes, createdAt));
+            }
+
+            return assets;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return Array.Empty<CloudinaryAssetInfo>();
+        }
+    }
+
+    // =================== helpers ===================
     /// <summary>
     /// Extracts the human-readable message from a Cloudinary error payload
     /// (<c>{"error":{"message":"..."}}</c>). Returns an empty string when the body is
@@ -459,10 +603,63 @@ public async Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, Canc
     private string ComputeSignature(IReadOnlyDictionary<string, string> parameters)
         => ComputeSignature(parameters, _options.ApiSecret);
 
+    /// <summary>
+    /// Normalizes the prefix of an asset name so it is safe to use inside a public id.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The public id ends up in a delivery URL and in a CDN path, so the prefix must
+    /// not be able to escape its folder or smuggle a query string into the URL.
+    /// Everything that is not a letter, a digit, a dash or an underscore is replaced
+    /// by a dash, and the result is truncated.
+    /// </para>
+    /// <para>
+    /// An empty or fully stripped prefix becomes <c>asset</c>, so the name is never
+    /// empty.
+    /// </para>
+    /// </remarks>
+    internal static string NormalizeAssetPrefix(string? prefix)
+    {
+        if (string.IsNullOrWhiteSpace(prefix))
+        {
+            return "asset";
+        }
+
+        var builder = new System.Text.StringBuilder(prefix.Length);
+        var lastWasDash = false;
+
+        foreach (var ch in prefix.Trim())
+        {
+            if (char.IsLetterOrDigit(ch) || ch is '-' or '_')
+            {
+                builder.Append(ch);
+                lastWasDash = false;
+                continue;
+            }
+
+            // Every run of invalid characters becomes ONE dash, so the name does not
+            // end up with a long tail of dashes.
+            if (!lastWasDash)
+            {
+                builder.Append('-');
+                lastWasDash = true;
+            }
+        }
+
+        var normalized = builder.ToString().Trim('-', '_');
+
+        if (normalized.Length == 0)
+        {
+            return "asset";
+        }
+
+        return normalized.Length > 40 ? normalized[..40] : normalized;
+    }
+
     private string BuildFolderPath(string folder)
     {
-        var root = (_options.Folder ?? string.Empty).Trim('/');
-        var child = (folder ?? string.Empty).Trim('/');
+        var root = NormalizeFolderSegment(_options.Folder);
+        var child = NormalizeFolderSegment(folder);
 
         if (string.IsNullOrEmpty(child))
         {
@@ -473,6 +670,31 @@ public async Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, Canc
             return child;
         }
         return $"{root}/{child}";
+    }
+
+    /// <summary>
+    /// Normalizes a folder path so it cannot escape its root or smuggle a query
+    /// string into the URL (Phase 6).
+    /// </summary>
+    /// <remarks>
+    /// The path is split on the slash, every segment is sanitized the same way as the
+    /// asset prefix, and the segments that become empty are dropped. The result never
+    /// starts with a slash and never contains a <c>..</c>.
+    /// </remarks>
+    internal static string NormalizeFolderSegment(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            return string.Empty;
+        }
+
+        var segments = folder
+            .Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(NormalizeAssetPrefix)
+            .Where(s => !string.IsNullOrEmpty(s) && s != "asset")
+            .ToList();
+
+        return string.Join('/', segments);
     }
 
     private string BuildApiUrl(string endpoint)

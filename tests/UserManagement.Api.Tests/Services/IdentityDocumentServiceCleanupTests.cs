@@ -105,6 +105,18 @@ public class IdentityDocumentServiceCleanupTests : MongoTestBase
             return Task.FromResult<CloudinaryDownloadResult?>(
                 new CloudinaryDownloadResult(new MemoryStream(bytes), "image/jpeg", bytes.Length, 1));
         }
+
+        public Task<IReadOnlyList<CloudinaryAssetInfo>> ListAssetsAsync(
+            string folder,
+            int maxResults = 200,
+            CancellationToken cancellationToken = default)
+        {
+            var assets = _assets.Keys
+                .Select(id => new CloudinaryAssetInfo(id, "jpg", _assets[id].Length, null))
+                .ToList();
+
+            return Task.FromResult<IReadOnlyList<CloudinaryAssetInfo>>(assets);
+        }
     }
 
     private static byte[] CreateJpeg(int width = 640, int height = 480)
@@ -140,7 +152,7 @@ public class IdentityDocumentServiceCleanupTests : MongoTestBase
         // The second upload (the back image) fails.
         var cloudinary = new FailingUploadCloudinary(failOnUploadIndex: 2);
         var service = new IdentityDocumentService(
-            Users, Documents, cloudinary, CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
+            Users, Documents, cloudinary, new TestFileDeletionService(cloudinary), CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
 
         var request = new CreateIdentityDocumentRequest
         {
@@ -179,7 +191,7 @@ public class IdentityDocumentServiceCleanupTests : MongoTestBase
         // image) fails.
         var cloudinary = new FailingUploadCloudinary(failOnUploadIndex: 2);
         var service = new IdentityDocumentService(
-            Users, Documents, cloudinary, CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
+            Users, Documents, cloudinary, new TestFileDeletionService(cloudinary), CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
 
         var request = new UpdateIdentityDocumentRequest
         {
@@ -220,7 +232,7 @@ public class IdentityDocumentServiceCleanupTests : MongoTestBase
         // BEFORE any network call - the Passport rule must not have side effects.
         var cloudinary = new FailingUploadCloudinary(failOnUploadIndex: 1);
         var service = new IdentityDocumentService(
-            Users, Documents, cloudinary, CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
+            Users, Documents, cloudinary, new TestFileDeletionService(cloudinary), CreateValidator(), NullLogger<IdentityDocumentService>.Instance, TimeProvider.System);
 
         var request = new UpdateIdentityDocumentRequest
         {

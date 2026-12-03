@@ -133,6 +133,42 @@ public sealed class IdentityDocumentRepository : IIdentityDocumentRepository
             Builders<IdentityDocumentDocument>.Filter.Eq(d => d.UserId, userId),
             cancellationToken: cancellationToken);
 
+    public async Task<IReadOnlyList<IdentityDocument>> ListLiveForReconciliationAsync(
+        int page = 1,
+        int pageSize = 100,
+        CancellationToken cancellationToken = default)
+    {
+        if (page < 1) page = 1;
+        if (pageSize is <= 0 or > 500) pageSize = 100;
+
+        // The documents of the users that were NOT soft-deleted. A soft-deleted user
+        // has no live record, so its assets are orphans by definition and must not
+        // mask the real orphans.
+        var liveUserIds = await _documents.Database
+            .GetCollection<UserDocument>(MongoDbContext.CollectionName<UserDocument>())
+            .Find(Builders<UserDocument>.Filter.Eq(u => u.IsDeleted, false))
+            .Project(u => u.Id)
+            .ToListAsync(cancellationToken);
+
+        if (liveUserIds.Count == 0)
+        {
+            return Array.Empty<IdentityDocument>();
+        }
+
+        var filter = Builders<IdentityDocumentDocument>.Filter.In(
+            d => d.UserId,
+            liveUserIds);
+
+        var documents = await _documents
+            .Find(filter)
+            .Sort(Builders<IdentityDocumentDocument>.Sort.Ascending(d => d.CreatedAt))
+            .Skip((page - 1) * pageSize)
+            .Limit(pageSize)
+            .ToListAsync(cancellationToken);
+
+        return documents.Select(d => d.ToEntity()).ToList();
+    }
+
     public async Task<IReadOnlyDictionary<Guid, long>> CountByUsersAsync(
         IReadOnlyCollection<Guid> userIds,
         CancellationToken cancellationToken = default)

@@ -98,8 +98,11 @@ Quy ước:
 | 12 | POST | `/users/{userId}/identity-documents/ocr/scan` | Quét OCR giấy tờ (cần User tồn tại) |
 | 12b | POST | `/identity-documents/ocr/preview` | Xem trước OCR — không cần User, không ghi DB |
 | 13 | POST | `/users/{userId}/identity-documents/ocr/confirm` | Xác nhận giấy tờ đã quét |
+| 14 | GET | `/admin/file-storage/reconciliation` | Báo cáo đối soát file mồ côi (chỉ Admin) — Phase 6 |
+| 15 | GET | `/admin/file-storage/queue-status` | Trạng thái hàng đợi xóa file (chỉ Admin) — Phase 6 |
 
 > API-12, API-12b, API-13 được đặc tả chi tiết trong `docs/OCR-Cloudinary-Spec.md` §5.
+> API-14, API-15 được đặc tả chi tiết trong `docs/PHASE-6-FILE-STORAGE.md` §3.3.
 
 ## 3. Chi tiết endpoint
 
@@ -405,8 +408,15 @@ Trả 404 khi User không tồn tại, đã xóa, giấy tờ không tồn tại
 
 1. Xóa bản ghi database hoặc đánh dấu User đã xóa theo nghiệp vụ.
 2. Xóa các file liên quan sau khi database thành công.
-3. Nếu xóa file thất bại, ghi log.
+3. Nếu xóa file thất bại, **ghi vào hàng đợi bền vững `pendingFileDeletions`** (Phase 6) — nghĩa vụ xóa được lưu lại và sẽ được thử lại bởi job nền. Không được phép "quên" một file xóa lỗi.
 4. Không rollback thao tác database chỉ vì file cũ không xóa được.
+
+> **Phase 6 — vòng đời file.** Mỗi file trải qua các trạng thái
+> `Pending → Uploaded → Linked → Deleted`. Trạng thái `Uploaded` (file đã nằm trên
+> Cloudinary nhưng chưa bản ghi nào trỏ tới) được lưu lại trong collection
+> `pendingFileDeletions`. Job nền `FileDeletionRetryService` xử lý hàng đợi này mỗi
+> 5 phút; báo cáo đối soát (`GET /admin/file-storage/reconciliation`) liệt kê các
+> file mồ côi. Chi tiết: `docs/PHASE-6-FILE-STORAGE.md`.
 
 ## 5. Bảo mật và cấu hình
 

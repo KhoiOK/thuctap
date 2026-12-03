@@ -60,6 +60,7 @@ public class OcrService : IOcrService
     private readonly IMongoTransactionRunner _transactions;
     private readonly IPaddleOcrClient _ocrClient;
     private readonly ICloudinaryStorage _cloudinary;
+    private readonly IFileDeletionService _deletions;
     private readonly OcrNormalizer _normalizer;
     private readonly ImageValidator _imageValidator;
     private readonly OcrOptions _options;
@@ -74,6 +75,7 @@ public class OcrService : IOcrService
         IMongoTransactionRunner transactions,
         IPaddleOcrClient ocrClient,
         ICloudinaryStorage cloudinary,
+        IFileDeletionService deletions,
         OcrNormalizer normalizer,
         ImageValidator imageValidator,
         IOptions<OcrOptions> options,
@@ -87,6 +89,7 @@ public class OcrService : IOcrService
         _transactions = transactions;
         _ocrClient = ocrClient;
         _cloudinary = cloudinary;
+        _deletions = deletions;
         _normalizer = normalizer;
         _imageValidator = imageValidator;
         _options = options.Value;
@@ -436,13 +439,19 @@ public class OcrService : IOcrService
             // The database write failed - remove the assets we just moved so we do not
             // leave orphaned files behind (mirrors the manual create flow).
             // The back image is optional, so only the ids that exist are deleted.
+            // Phase 6: the removal goes through the durable queue, so a Cloudinary
+            // outage does not leave the moved assets behind forever.
             var publicIds = new[] { frontPublicId, backPublicId }
                 .Where(id => !string.IsNullOrWhiteSpace(id))
                 .Select(id => id!)
                 .ToArray();
             if (publicIds.Length > 0)
             {
-                await _cloudinary.DeleteAsync(publicIds, CancellationToken.None);
+                await _deletions.DeleteManyAsync(
+                    publicIds,
+                    FileDeletionService.ReasonUploadCompensation,
+                    userId,
+                    CancellationToken.None);
             }
             throw;
         }
@@ -593,6 +602,10 @@ public class OcrService : IOcrService
     /// <summary>
     /// Deletes the temporary assets. Failures are logged but never bubble up (BR-16).
     /// </summary>
+    /// <remarks>
+    /// Phase 6: the deletion goes through the durable queue, so a failed delete of a
+    /// temporary image is retried by the background job instead of being forgotten.
+    /// </remarks>
     private async Task CleanupTemporaryAsync(string? frontPublicId, string? backPublicId, CancellationToken cancellationToken)
     {
         var ids = new[] { frontPublicId, backPublicId }.Where(id => !string.IsNullOrWhiteSpace(id)).Cast<string>().ToList();
@@ -603,11 +616,11 @@ public class OcrService : IOcrService
 
         try
         {
-            var failed = await _cloudinary.DeleteAsync(ids, cancellationToken);
-            foreach (var id in failed)
-            {
-                _logger.LogWarning("Temporary Cloudinary asset {PublicId} could not be deleted.", id);
-            }
+            await _deletions.DeleteManyAsync(
+                ids,
+                FileDeletionService.ReasonUploadCompensation,
+                ownerId: null,
+                cancellationToken);
         }
         catch (Exception ex)
         {

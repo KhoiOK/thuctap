@@ -52,6 +52,7 @@ public class IdentityDocumentService : IIdentityDocumentService
     private readonly IUserRepository _users;
     private readonly IIdentityDocumentRepository _documents;
     private readonly ICloudinaryStorage _cloudinary;
+    private readonly IFileDeletionService _deletions;
     private readonly ImageValidator _imageValidator;
     private readonly ILogger<IdentityDocumentService> _logger;
     private readonly TimeProvider _time;
@@ -60,6 +61,7 @@ public class IdentityDocumentService : IIdentityDocumentService
         IUserRepository users,
         IIdentityDocumentRepository documents,
         ICloudinaryStorage cloudinary,
+        IFileDeletionService deletions,
         ImageValidator imageValidator,
         ILogger<IdentityDocumentService> logger,
         TimeProvider time)
@@ -67,6 +69,7 @@ public class IdentityDocumentService : IIdentityDocumentService
         _users = users;
         _documents = documents;
         _cloudinary = cloudinary;
+        _deletions = deletions;
         _imageValidator = imageValidator;
         _logger = logger;
         _time = time;
@@ -163,8 +166,10 @@ public class IdentityDocumentService : IIdentityDocumentService
         catch
         {
             // The upload of the second image failed (or the first one did) - remove
-            // whatever was already uploaded so no orphan is left behind.
-            await CleanupAssetsAsync(uploadedPublicIds);
+            // whatever was already uploaded so no orphan is left behind. The removal
+            // goes through the durable queue (Phase 6), so a Cloudinary hiccup does
+            // not leave the asset behind either.
+            await CleanupAssetsAsync(uploadedPublicIds, FileDeletionService.ReasonUploadCompensation, userId);
             throw;
         }
 
@@ -194,7 +199,9 @@ public class IdentityDocumentService : IIdentityDocumentService
         catch
         {
             // Concurrent duplicate insert - clean up the assets we just uploaded and re-throw.
-            await CleanupAssetsAsync(uploadedPublicIds);
+            // The deletion is queued durably (Phase 6), so a Cloudinary failure does not
+            // leave the uploaded image on the CDN forever.
+            await CleanupAssetsAsync(uploadedPublicIds, FileDeletionService.ReasonUploadCompensation, userId);
             throw;
         }
 
@@ -329,7 +336,7 @@ public class IdentityDocumentService : IIdentityDocumentService
         {
             // The second upload failed - remove the assets uploaded so far so no
             // orphan is left behind on Cloudinary.
-            await CleanupAssetsAsync(assetsToCleanupOnFailure);
+            await CleanupAssetsAsync(assetsToCleanupOnFailure, FileDeletionService.ReasonUploadCompensation, userId);
             throw;
         }
 
@@ -349,12 +356,12 @@ public class IdentityDocumentService : IIdentityDocumentService
         catch
         {
             // DB write failed - clean up any new assets we created and keep the old ones.
-            await CleanupAssetsAsync(assetsToCleanupOnFailure);
+            await CleanupAssetsAsync(assetsToCleanupOnFailure, FileDeletionService.ReasonUploadCompensation, userId);
             throw;
         }
 
-        // DB committed - remove the old assets (best-effort).
-        await CleanupAssetsAsync(assetsToDeleteOnSuccess);
+        // DB committed - remove the old assets (best-effort, but durably queued).
+        await CleanupAssetsAsync(assetsToDeleteOnSuccess, FileDeletionService.ReasonDocumentReplace, userId);
 
         return MapToDto(doc);
     }
@@ -378,7 +385,12 @@ public class IdentityDocumentService : IIdentityDocumentService
         await _documents.DeleteAsync(documentId, userId, cancellationToken: cancellationToken);
 
         // Best-effort cleanup after DB commit (API-Spec §4: xóa DB trước, xóa file sau).
-        await CleanupAssetsAsync(new[] { frontPublicId, backPublicId }, documentId);
+        // The deletion goes through the durable queue (Phase 6): a Cloudinary outage
+        // leaves a retry record instead of a permanent copy of the document on the CDN.
+        await CleanupAssetsAsync(
+            new[] { frontPublicId, backPublicId },
+            FileDeletionService.ReasonDocumentDelete,
+            userId);
     }
 
     // ---------- API-10 image ----------
@@ -519,24 +531,47 @@ public class IdentityDocumentService : IIdentityDocumentService
         return result;
     }
 
-    private async Task CleanupAssetsAsync(IEnumerable<string?> publicIds, Guid? documentId = null)
+    /// <summary>
+    /// Deletes the given assets through the durable deletion queue (Phase 6).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The method NEVER throws. A failed delete is not an error for the caller: it is
+    /// an obligation that has been written to the <c>pendingFileDeletions</c> queue
+    /// and that the retry job will discharge later. The old implementation logged the
+    /// failure and forgot about it, which left a permanent copy of an identity
+    /// document on the CDN that nothing would ever remove.
+    /// </para>
+    /// <para>
+    /// The reason distinguishes the two kinds of deletion, so the reconciliation
+    /// report can tell them apart: an asset of a DELETED document, an asset that was
+    /// REPLACED by an update, and an asset that was uploaded but never linked to a
+    /// record (the upload compensation).
+    /// </para>
+    /// </remarks>
+    private async Task CleanupAssetsAsync(
+        IEnumerable<string?> publicIds,
+        string reason,
+        Guid? ownerId = null)
     {
-        foreach (var id in publicIds)
+        var ids = publicIds?.Where(p => !string.IsNullOrWhiteSpace(p)).ToList() ?? [];
+
+        if (ids.Count == 0)
         {
-            if (string.IsNullOrWhiteSpace(id)) continue;
-            try
-            {
-                var failed = await _cloudinary.DeleteAsync(new[] { id! }, CancellationToken.None);
-                if (failed.Count > 0)
-                {
-                    _logger.LogWarning("Cloudinary asset {PublicId} for document {DocumentId} could not be deleted.",
-                        id, documentId);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to clean up Cloudinary asset {PublicId} for document {DocumentId}.", id, documentId);
-            }
+            return;
+        }
+
+        try
+        {
+            await _deletions.DeleteManyAsync(ids, reason, ownerId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            // The queue itself is unavailable. The deletion obligation is then lost,
+            // so it is reported at Error level - it reaches the monitoring.
+            _logger.LogError(ex,
+                "The assets {PublicIds} could not be queued for deletion ({Reason}).",
+                string.Join(", ", ids), reason);
         }
     }
 
