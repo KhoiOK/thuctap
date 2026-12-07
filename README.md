@@ -5,7 +5,7 @@ Hệ thống quản lý User (CRUD + quản lý giấy tờ tùy thân) theo tà
 ## Cấu trúc solution
 
 ```
-src/
+SRC/
   UserManagement.Api/     Backend REST API (.NET 10, MongoDB, MongoDB.Driver 3.14.1)
   UserManagement.Web/     Frontend ASP.NET Core MVC (.NET 10, Tailwind CSS CLI)
 services/
@@ -16,8 +16,15 @@ tests/
 tools/
   SqlToMongoMigrator/    Công cụ chuyển dữ liệu SQL Server → MongoDB
   RsInit/                Khởi tạo replica set "rs0" cho MongoDB local
+  gen_requirements.py    Sinh lại requirements.txt với hash thật từ PyPI
 docs/                      Tài liệu đặc tả (SRS, API, Database, UI, AI Coding Plan)
+.github/workflows/ci.yml  Pipeline CI (build, test, docker, quality)
+docker-compose.yml        Chạy cả stack (MongoDB + OCR + API + Web) bằng 1 lệnh
 ```
+
+> **Lưu ý về phân biệt chữ hoa/chữ thường.** Thư mục là `SRC/` (viết hoa).
+> Trên Linux (CI, Docker) đường dẫn phân biệt chữ hoa/chữ thường, nên mọi tham
+> chiếu phải viết đúng `SRC/`. CI có bước kiểm tra riêng để bắt lỗi loại này.
 
 ## Yêu cầu môi trường
 
@@ -174,6 +181,63 @@ dotnet test
 
 > Test dùng **partial unique index** thật, nên không thể chạy trên một MongoDB mock —
 > đây là điểm cốt lõi của việc kiểm thử ràng buộc duy nhất.
+
+## DevOps, deployment & giám sát
+
+### Chạy cả stack bằng Docker
+
+```powershell
+Copy-Item .env.example .env
+# điền AUTH_JWT_SIGNING_KEY (>= 32 ký tự) và BOOTSTRAP_ADMIN_PASSWORD
+docker compose up -d
+```
+
+| Service | URL | Ghi chú |
+|---|---|---|
+| Web | http://localhost:10000 | frontend MVC |
+| API | http://localhost:5001 | REST API |
+| OCR | http://localhost:8100 | dịch vụ PaddleOCR |
+| Metrics | http://localhost:5001/metrics | định dạng Prometheus |
+
+MongoDB trong compose chạy dưới dạng **single-node replica set** — bắt buộc,
+vì ứng dụng dùng multi-document transaction.
+
+### Health check & metrics
+
+| Endpoint | Ý nghĩa |
+|---|---|
+| `GET /health/live` | tiến trình còn sống (không phụ thuộc MongoDB) |
+| `GET /health/ready` | sẵn sàng nhận traffic — 503 nếu MongoDB không reachable hoặc thiếu index bắt buộc |
+| `GET /metrics` | 15 metric theo định dạng Prometheus (request, OCR, MongoDB, RAM, CPU) |
+
+> `/metrics` **anonymous** có chủ đích: Prometheus scraper không có session.
+> Metric chỉ chứa *hình dạng* của traffic (method, status class, route template) —
+> **không bao giờ** chứa dữ liệu cá nhân (số giấy tờ, email, user id).
+
+### Pipeline CI
+
+`.github/workflows/ci.yml` chạy trên mỗi push / pull request:
+
+```
+build (Linux + Windows) → test-dotnet (MongoDB replica set thật)
+                         → test-python
+                         → docker (build 3 image + quét secret)
+                         → quality (dotnet format + scan CVE + secret)
+```
+
+**CI không deploy.** Một pipeline xanh là *điều kiện* để deploy, không phải
+tín hiệu để deploy. Việc triển khai production vẫn là hành động thủ công.
+
+### Đóng gói dependency Python
+
+`services/paddleocr/requirements.txt` được **ghim phiên bản chính xác** và
+**kiểm tra hash** (`--require-hashes`). Khi cập nhật:
+
+```powershell
+python tools/gen_requirements.py
+```
+
+Tool lấy hash thật từ PyPI API — không bao giờ tự viết hash bằng tay.
 
 ## Trạng thái triển khai
 

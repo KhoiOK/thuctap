@@ -317,84 +317,84 @@ public class CloudinaryStorage : ICloudinaryStorage
 
     private string ComputeDeliverySignature(string publicId)
         => ComputeDeliverySignature(publicId, _options.ApiSecret);
-        
-public async Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, CancellationToken cancellationToken)
-{
-    EnsureConfigured();
 
-    if (string.IsNullOrWhiteSpace(publicId))
+    public async Task<CloudinaryDownloadResult?> DownloadAsync(string publicId, CancellationToken cancellationToken)
     {
-        return null;
-    }
+        EnsureConfigured();
 
-    // `ResponseHeadersRead` is the important part: the body is NOT buffered by
-    // the handler, it is read as it arrives. The default (`ResponseContentRead`)
-    // would pull the whole image into memory before the first byte is served,
-    // so N concurrent image views would hold N x the size of an image.
-    using var response = await _http.GetAsync(
-        BuildDeliveryUrl(publicId),
-        HttpCompletionOption.ResponseHeadersRead,
-        cancellationToken);
-
-    if (!response.IsSuccessStatusCode)
-    {
-        _logger.LogWarning("Cloudinary download for {PublicId} returned {Status}.", publicId, (int)response.StatusCode);
-        return null;
-    }
-
-    var contentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
-    var declaredLength = response.Content.Headers.ContentLength;
-
-    // The cap protects the server from an asset that is far bigger than any
-    // identity document. The limit is checked BEFORE the body is read, so an
-    // oversized asset is refused without downloading it.
-    var maxBytes = _options.MaxDownloadBytes;
-    if (declaredLength is > 0 && declaredLength > maxBytes)
-    {
-        _logger.LogWarning(
-            "The Cloudinary asset {PublicId} declares {Length} bytes, which is over the limit of {Limit} bytes.",
-            publicId,
-            declaredLength,
-            maxBytes);
-
-        return null;
-    }
-
-    await using var remote = await response.Content.ReadAsStreamAsync(cancellationToken);
-
-    // The copy is bounded as well: a response that lies about its length (or a
-    // chunked one that never ends) is cut off at the limit instead of filling
-    // the RAM.
-    var buffer = new MemoryStream();
-    var chunk = new byte[81920];
-    long total = 0;
-
-    while (true)
-    {
-        var read = await remote.ReadAsync(chunk.AsMemory(0, chunk.Length), cancellationToken);
-        if (read <= 0)
+        if (string.IsNullOrWhiteSpace(publicId))
         {
-            break;
+            return null;
         }
 
-        total += read;
-        if (total > maxBytes)
+        // `ResponseHeadersRead` is the important part: the body is NOT buffered by
+        // the handler, it is read as it arrives. The default (`ResponseContentRead`)
+        // would pull the whole image into memory before the first byte is served,
+        // so N concurrent image views would hold N x the size of an image.
+        using var response = await _http.GetAsync(
+            BuildDeliveryUrl(publicId),
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            _logger.LogWarning("Cloudinary download for {PublicId} returned {Status}.", publicId, (int)response.StatusCode);
+            return null;
+        }
+
+        var contentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
+        var declaredLength = response.Content.Headers.ContentLength;
+
+        // The cap protects the server from an asset that is far bigger than any
+        // identity document. The limit is checked BEFORE the body is read, so an
+        // oversized asset is refused without downloading it.
+        var maxBytes = _options.MaxDownloadBytes;
+        if (declaredLength is > 0 && declaredLength > maxBytes)
         {
             _logger.LogWarning(
-                "The Cloudinary asset {PublicId} is larger than the limit of {Limit} bytes and was cut off.",
+                "The Cloudinary asset {PublicId} declares {Length} bytes, which is over the limit of {Limit} bytes.",
                 publicId,
+                declaredLength,
                 maxBytes);
 
             return null;
         }
 
-        await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken);
+        await using var remote = await response.Content.ReadAsStreamAsync(cancellationToken);
+
+        // The copy is bounded as well: a response that lies about its length (or a
+        // chunked one that never ends) is cut off at the limit instead of filling
+        // the RAM.
+        var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        long total = 0;
+
+        while (true)
+        {
+            var read = await remote.ReadAsync(chunk.AsMemory(0, chunk.Length), cancellationToken);
+            if (read <= 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxBytes)
+            {
+                _logger.LogWarning(
+                    "The Cloudinary asset {PublicId} is larger than the limit of {Limit} bytes and was cut off.",
+                    publicId,
+                    maxBytes);
+
+                return null;
+            }
+
+            await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken);
+        }
+
+        buffer.Position = 0;
+
+        return new CloudinaryDownloadResult(buffer, contentType, buffer.Length, 0);
     }
-
-    buffer.Position = 0;
-
-    return new CloudinaryDownloadResult(buffer, contentType, buffer.Length, 0);
-}
 
     // =================== List ===================
 

@@ -47,14 +47,14 @@ public class UserServiceTests : MongoTestBase
     private static UserUpsertRequest SampleRequest(string email = "a.nguyen@example.com",
                                                    string phone = "0912345678",
                                                    string name = "Nguyễn Văn A") => new()
-    {
-        FullName = name,
-        Email = email,
-        PhoneNumber = phone,
-        DateOfBirth = new DateOnly(1995, 4, 20),
-        Gender = Gender.Male,
-        Address = "12 Lê Lợi, Q1"
-    };
+                                                   {
+                                                       FullName = name,
+                                                       Email = email,
+                                                       PhoneNumber = phone,
+                                                       DateOfBirth = new DateOnly(1995, 4, 20),
+                                                       Gender = Gender.Male,
+                                                       Address = "12 Lê Lợi, Q1"
+                                                   };
 
     // ---------- API-03 Create ----------
 

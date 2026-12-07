@@ -1,0 +1,210 @@
+# ============================================================================
+# The whole stack, for a local run that mirrors the production topology.
+#
+#   docker compose up -d
+#
+# The four services:
+#   mongo      - MongoDB 7 as a SINGLE-NODE REPLICA SET. The replica set is not
+#                optional: the application uses transactions (the OCR confirm
+#                and the soft delete), and a transaction needs a replica set.
+#   paddleocr  - the OCR microservice. One worker, ~800 MB of RAM.
+#   api        - the ASP.NET Core API.
+#   web        - the ASP.NET Core MVC frontend.
+#
+# The secrets come from the environment (a .env file), never from a file that
+# is committed. Copy .env.example to .env and fill it in.
+#
+# The RAM budget: the OCR engine is the expensive one (~800 MB). The API and
+# the Web need ~150 MB each. A machine with 4 GB of RAM is enough for the whole
+# stack.
+# ============================================================================
+
+name: user-management
+
+services:
+  # -------------------------------------------------------------------------
+  # MongoDB, as a single-node replica set.
+  # -------------------------------------------------------------------------
+  mongo:
+    image: mongo:7
+    container_name: um-mongo
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      # The health check asks whether the node is a WRITABLE PRIMARY, not
+      # merely whether the process answers. A node that is still starting the
+      # replication answers "ping" but refuses the writes.
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.hello().isWritablePrimary"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  # -------------------------------------------------------------------------
+  # The replica set is initialised ONCE, by a helper container. `mongod` alone
+  # does not turn a single node into a replica set, and doing it by hand is
+  # easy to forget.
+  # -------------------------------------------------------------------------
+  mongo-init:
+    image: mongo:7
+    container_name: um-mongo-init
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: "no"
+    entrypoint:
+      - bash
+      - -c
+      - |
+        mongosh --host mongo:27017 --quiet --eval '
+          try {
+            rs.status();
+          } catch (e) {
+            rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongo:27017" }] });
+          }
+        '
+        # Wait for the primary.
+        for i in $$(seq 1 30); do
+          if mongosh --host mongo:27017 --quiet --eval 'db.hello().isWritablePrimary' | grep -q true; then
+            echo "The replica set is ready."
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "The replica set did not become ready in time."
+        exit 1
+
+  # -------------------------------------------------------------------------
+  # The OCR microservice.
+  # -------------------------------------------------------------------------
+  paddleocr:
+    build:
+      context: ./services/paddleocr
+      dockerfile: Dockerfile
+    image: thuctap-paddleocr
+    container_name: um-paddleocr
+    restart: unless-stopped
+    ports:
+      - "8100:8100"
+    environment:
+      # The engine is CPU-only, so the thread count is capped to the number of
+      # cores the container may use.
+      OCR_CPU_THREADS: "4"
+      OCR_MAX_PENDING_REQUESTS: "2"
+      OCR_QUEUE_TIMEOUT_SECONDS: "120"
+      OCR_MAX_UPLOAD_BYTES: "10485760"
+      OCR_MAX_PIXELS: "40000000"
+    deploy:
+      resources:
+        limits:
+          # The engine costs ~800 MB of RSS with the small oneDNN cache. The
+          # limit leaves room for the request buffers.
+          memory: 1500m
+          cpus: "4.0"
+    healthcheck:
+      # The READINESS probe: it answers 503 until the model is loaded, so the
+      # container is only healthy once it can actually run a scan.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8100/health/ready', timeout=5).status == 200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  # -------------------------------------------------------------------------
+  # The API.
+  # -------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: SRC/UserManagement.Api/Dockerfile
+    image: user-management-api
+    container_name: um-api
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
+    ports:
+      - "5001:5001"
+    environment:
+      ASPNETCORE_ENVIRONMENT: "Production"
+      ASPNETCORE_URLS: "http://0.0.0.0:5001"
+      MONGODB_URI: "mongodb://mongo:27017/?replicaSet=rs0"
+      # The CORS origins of the WEB tier. It must be explicit - a wildcard
+      # with AllowCredentials is refused by the application on purpose.
+      Cors__AllowedOrigins__0: "http://localhost:10000"
+      # The OCR service.
+      Ocr__Enabled: "true"
+      Ocr__BaseUrl: "http://paddleocr:8100"
+      # The secrets. They come from the environment of the .env file.
+      Auth__JwtSigningKey: "${AUTH_JWT_SIGNING_KEY:?The AUTH_JWT_SIGNING_KEY must be set in the .env file}"
+      Auth__BootstrapAdminUsername: "${BOOTSTRAP_ADMIN_USERNAME:-admin}"
+      Auth__BootstrapAdminPassword: "${BOOTSTRAP_ADMIN_PASSWORD:?The BOOTSTRAP_ADMIN_PASSWORD must be set in the .env file}"
+      Cloudinary__CloudName: "${CLOUDINARY_CLOUD_NAME:-}"
+      Cloudinary__ApiKey: "${CLOUDINARY_API_KEY:-}"
+      Cloudinary__ApiSecret: "${CLOUDINARY_API_SECRET:-}"
+      # The file storage of the local (non-Cloudinary) fallback.
+      FileStorage__RootPath: "/var/lib/usermanagement/files"
+    volumes:
+      - api-files:/var/lib/usermanagement/files
+    healthcheck:
+      # The READINESS probe: it answers 503 until MongoDB is reachable AND the
+      # required indexes exist.
+      test: ["CMD", "curl", "-fsS", "http://localhost:5001/health/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "2.0"
+
+  # -------------------------------------------------------------------------
+  # The Web frontend.
+  # -------------------------------------------------------------------------
+  web:
+    build:
+      context: .
+      dockerfile: SRC/UserManagement.Web/Dockerfile
+    image: user-management-web
+    container_name: um-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "10000:10000"
+    environment:
+      ASPNETCORE_ENVIRONMENT: "Production"
+      ASPNETCORE_URLS: "http://0.0.0.0:10000"
+      # The API, reached over the internal network.
+      Api__BaseUrl: "http://api:5001"
+    healthcheck:
+      # The LIVENESS probe: the Web tier is stateless, so it is ready as soon
+      # as the process answers. A failure of the API is a DEGRADED tier, not a
+      # dead one - the container must NOT be restarted for it.
+      test: ["CMD", "curl", "-fsS", "http://localhost:10000/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+          cpus: "1.0"
+
+volumes:
+  mongo-data:
+  api-files:

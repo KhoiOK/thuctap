@@ -1,0 +1,17 @@
+# The build context of the OCR image.
+#
+# The context is the services/paddleocr folder, so only that folder is sent to
+# the Docker daemon. The .paddlex cache holds the model weights (~30 MB) and
+# must never enter the context: the image bakes the weights itself, in the
+# build.
+.paddlex/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+
+# The test artefacts and the experiment outputs.
+test_output/
+*.log

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using UserManagement.Api.Observability;
 
 namespace UserManagement.Api.Ocr;
 
@@ -119,25 +120,55 @@ public class PaddleOcrClient : IPaddleOcrClient
 
         HttpResponseMessage response;
         var started = System.Diagnostics.Stopwatch.StartNew();
+
+        // The queue length: the number of scans that are waiting for the engine
+        // right now. It is incremented for the duration of the call, so the gauge
+        // shows the real concurrency and not a counter that drifts.
+        ApiMetrics.OcrQueueLength.Add(1);
         try
         {
-            response = await _http.PostAsync($"{_options.BaseUrl.TrimEnd('/')}/ocr/identity-document", form, cancellationToken);
-        }
-        catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new OcrUnavailableException("Dịch vụ quét tự động không phản hồi trong thời gian cho phép.", ex);
-        }
-        catch (HttpRequestException ex)
-        {
-            throw new OcrUnavailableException("Không thể kết nối tới dịch vụ quét tự động.", ex);
-        }
+            try
+            {
+                response = await _http.PostAsync($"{_options.BaseUrl.TrimEnd('/')}/ocr/identity-document", form, cancellationToken);
+            }
+            catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                ApiMetrics.OcrScans.Increment(1, ("outcome", "timeout"));
+                ApiMetrics.OcrScanDuration.Observe(started.Elapsed.TotalMilliseconds);
+                throw new OcrUnavailableException("Dịch vụ quét tự động không phản hồi trong thời gian cho phép.", ex);
+            }
+            catch (HttpRequestException ex)
+            {
+                ApiMetrics.OcrScans.Increment(1, ("outcome", "unreachable"));
+                ApiMetrics.OcrScanDuration.Observe(started.Elapsed.TotalMilliseconds);
+                throw new OcrUnavailableException("Không thể kết nối tới dịch vụ quét tự động.", ex);
+            }
 
-        // Only the timing and the size of the response are logged - never the images
-        // and never the recognized text (they contain personal data).
-        _logger.LogInformation(
-            "OCR engine call finished in {ElapsedMs} ms (HTTP {StatusCode}).",
-            started.ElapsedMilliseconds,
-            (int)response.StatusCode);
+            // Only the timing and the size of the response are logged - never the images
+            // and never the recognized text (they contain personal data).
+            _logger.LogInformation(
+                "OCR engine call finished in {ElapsedMs} ms (HTTP {StatusCode}).",
+                started.ElapsedMilliseconds,
+                (int)response.StatusCode);
+
+            // The duration of the scan and its outcome. The outcome is a fixed
+            // enumeration: no file path, no document number, no recognized text.
+            ApiMetrics.OcrScanDuration.Observe(started.Elapsed.TotalMilliseconds);
+            ApiMetrics.OcrScans.Increment(1, ("outcome", OutcomeOf(response.StatusCode)));
+
+            // A 503 from the OCR service means the ENGINE is saturated - the
+            // backpressure refused the scan. It is counted apart from the other
+            // errors, because it is the signal that says "the OCR service needs
+            // more capacity", not "the OCR service is broken".
+            if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                ApiMetrics.OcrQueueRejections.Increment(1);
+            }
+        }
+        finally
+        {
+            ApiMetrics.OcrQueueLength.Add(-1);
+        }
 
         using (response)
         {
@@ -211,6 +242,27 @@ public class PaddleOcrClient : IPaddleOcrClient
             return payload;
         }
     }
+
+    /// <summary>
+    /// Maps the status of the OCR service to a fixed outcome label.
+    /// </summary>
+    /// <remarks>
+    /// The label set is a closed enumeration, so the metric has a bounded number
+    /// of time series. The 503 is reported as "busy" and not as "error": the
+    /// backpressure of a saturated engine is a normal condition, and an operator
+    /// must be able to tell "the engine is too busy" from "the engine is broken".
+    /// </remarks>
+    private static string OutcomeOf(HttpStatusCode statusCode) => statusCode switch
+    {
+        HttpStatusCode.OK => "success",
+        HttpStatusCode.UnprocessableEntity => "unreadable",
+        HttpStatusCode.BadRequest => "unreadable",
+        HttpStatusCode.RequestEntityTooLarge => "too_large",
+        HttpStatusCode.UnsupportedMediaType => "unsupported_media",
+        HttpStatusCode.ServiceUnavailable => "busy",
+        _ when (int)statusCode >= 500 => "error",
+        _ => "error"
+    };
 
     public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken)
     {

@@ -1,7 +1,8 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using MongoDB.Bson;
-using MongoDB.Driver;using UserManagement.Api.Data.Mongo.Documents;
+using MongoDB.Driver;
+using UserManagement.Api.Data.Mongo.Documents;
 using UserManagement.Api.Entities;
 
 namespace UserManagement.Api.Data.Mongo.Repositories;

@@ -57,7 +57,7 @@ public sealed record DeletedUserListItemDto(
     [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
     [property: JsonPropertyName("deletedAt")] DateTime? DeletedAt);
 
-public sealed record UserUpsertRequest(    [property: JsonPropertyName("fullName")] string FullName,
+public sealed record UserUpsertRequest([property: JsonPropertyName("fullName")] string FullName,
     [property: JsonPropertyName("email")] string Email,
     [property: JsonPropertyName("phoneNumber")] string PhoneNumber,
     [property: JsonPropertyName("dateOfBirth")] DateOnly? DateOfBirth,

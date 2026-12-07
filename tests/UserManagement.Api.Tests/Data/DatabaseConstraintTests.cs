@@ -167,12 +167,12 @@ public class DatabaseConstraintTests : MongoTestBase
         DocumentType type,
         string number,
         string frontPublicId) => new()
-    {
-        Id = Guid.NewGuid(),
-        UserId = userId,
-        DocumentType = type,
-        DocumentNumber = number,
-        FrontImagePublicId = frontPublicId,
-        CreatedAt = DateTime.UtcNow
-    };
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            DocumentType = type,
+            DocumentNumber = number,
+            FrontImagePublicId = frontPublicId,
+            CreatedAt = DateTime.UtcNow
+        };
 }

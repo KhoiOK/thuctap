@@ -1,4 +1,4 @@
-# The build context of the API and the Web images.
+# The build context of the API image.
 #
 # Without this file the whole working directory is uploaded to the Docker daemon,
 # including the Windows build output (bin/, obj/). That is slow, it leaks the
@@ -27,3 +27,9 @@
 **/secrets.json
 **/.env
 **/.env.*
+
+# The git folder and the local logs.
+.git/
+.gitignore
+**/*.log
+logs/

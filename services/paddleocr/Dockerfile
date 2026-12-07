@@ -61,7 +61,22 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+
+# ---------------------------------------------------------------------------
+# The install is HASH-CHECKED (audit finding P2-09).
+#
+# --require-hashes makes pip verify the SHA-256 of every distribution file
+# against the list in requirements.txt. A package whose hash does not match is
+# REJECTED and the build fails.
+#
+# This is the second half of the supply-chain protection: the pin says "this
+# version", and the hash says "this exact file, the one that was reviewed".
+#
+# --only-binary=:all: refuses to build a package from its source. The
+# containers only ever run a wheel, and a source build would need a compiler
+# and a toolchain in the image.
+# ---------------------------------------------------------------------------
+RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
 
 COPY app ./app
 
@@ -98,6 +113,22 @@ print("the model weights are baked into the image")
 PY
 
 EXPOSE 8100
+
+# ---------------------------------------------------------------------------
+# The container runs as a NON-ROOT user (audit finding P2-08).
+#
+# The service has no reason to be root: it reads an uploaded image, runs an
+# inference and returns a result. A container escape that landed on a root
+# process inside the container would be one step away from the root of the
+# host.
+#
+# The user is created with a fixed UID so the ownership of the mounted volumes
+# is deterministic.
+# ---------------------------------------------------------------------------
+RUN groupadd --gid 10001 ocr \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin ocr \
+    && chown -R ocr:ocr /app
+USER ocr
 
 # The health check asks the READINESS probe: it answers 503 until the model is
 # loaded and the engine thread is alive, so the container is only reported as

@@ -314,14 +314,26 @@ public class LiveOcrTestHarness : IAsyncLifetime, IDisposable
         return port;
     }
 
+    /// <summary>
+    /// Finds the Web project folder by walking up from the test assembly.
+    /// </summary>
+    /// <remarks>
+    /// Both "SRC" and "src" are tried, so the harness works on a case-sensitive
+    /// Linux filesystem as well as on Windows.
+    /// </remarks>
     private static string ResolveWebRoot()
     {
+        string[] sourceFolderNames = { "SRC", "src" };
+
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            var candidate = Path.Combine(dir.FullName, "SRC", "UserManagement.Web");
-            if (Directory.Exists(Path.Combine(candidate, "wwwroot")))
-                return candidate;
+            foreach (var name in sourceFolderNames)
+            {
+                var candidate = Path.Combine(dir.FullName, name, "UserManagement.Web");
+                if (Directory.Exists(Path.Combine(candidate, "wwwroot")))
+                    return candidate;
+            }
             dir = dir.Parent;
         }
 

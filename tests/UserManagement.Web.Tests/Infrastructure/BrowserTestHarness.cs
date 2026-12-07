@@ -307,24 +307,51 @@ public class BrowserTestHarness : IAsyncLifetime, IDisposable
     /// "wwwroot"). The test assembly runs from its own output folder, so the default
     /// content root would not contain the views or the static assets.
     /// </summary>
+    /// <remarks>
+    /// The lookup accepts BOTH "SRC" and "src". The folder on disk is "SRC", but a
+    /// case-insensitive lookup would find "src" as well, and a hard-coded "SRC"
+    /// alone would break on a checkout where the folder was renamed. Both spellings
+    /// are tried, so the harness works on Windows AND on the case-sensitive Linux
+    /// CI runner.
+    /// </remarks>
     private static string ResolveWebRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
 
-        // Walk up until we find the repository root (the folder that holds "src").
-        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "src")))
+        // The candidate spellings of the source folder, in priority order.
+        string[] sourceFolderNames = { "SRC", "src" };
+
+        DirectoryInfo? repoRoot = null;
+        while (dir is not null)
         {
+            if (sourceFolderNames.Any(name => Directory.Exists(Path.Combine(dir.FullName, name))))
+            {
+                repoRoot = dir;
+                break;
+            }
+
             dir = dir.Parent;
         }
 
-        var webProject = dir is null
-            ? null
-            : Path.Combine(dir.FullName, "src", "UserManagement.Web");
+        string? webProject = null;
+        if (repoRoot is not null)
+        {
+            foreach (var name in sourceFolderNames)
+            {
+                var candidate = Path.Combine(repoRoot.FullName, name, "UserManagement.Web");
+                if (Directory.Exists(candidate))
+                {
+                    webProject = candidate;
+                    break;
+                }
+            }
+        }
 
-        if (webProject is null || !Directory.Exists(webProject))
+        if (webProject is null)
         {
             throw new InvalidOperationException(
-                "Could not locate the UserManagement.Web project folder (expected <repo>/src/UserManagement.Web).");
+                "Could not locate the UserManagement.Web project folder " +
+                "(expected <repo>/SRC/UserManagement.Web or <repo>/src/UserManagement.Web).");
         }
 
         return webProject;

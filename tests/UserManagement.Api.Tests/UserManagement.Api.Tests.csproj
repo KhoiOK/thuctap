@@ -23,7 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\UserManagement.Api\UserManagement.Api.csproj" />
+    <ProjectReference Include="..\..\SRC\UserManagement.Api\UserManagement.Api.csproj" />
   </ItemGroup>
 
 </Project>

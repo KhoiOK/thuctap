@@ -1,0 +1,352 @@
+# ============================================================================
+# The CI pipeline of the project.
+#
+# The pipeline runs on EVERY push and on every pull request. Its jobs are
+# ordered from the cheapest to the most expensive, so a typo in a source file
+# is caught in a minute instead of after the browser tests have run.
+#
+#   1. build        - the .NET solution compiles, on Windows AND on Linux.
+#   2. test-dotnet  - the .NET test suites pass, against a real MongoDB.
+#   3. test-python  - the OCR service test suite passes.
+#   4. docker       - the three images build.
+#   5. quality      - the formatting and the dependency check.
+#
+# NOTHING is deployed automatically. A green pipeline is a requirement for the
+# deployment, not a trigger of it: the deployment of the production environment
+# stays a manual, deliberate act.
+# ============================================================================
+
+name: CI
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+# A new push supersedes the run of the same branch.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_VERSION: '10.0'
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+  PYTHON_VERSION: '3.11'
+
+# ============================================================================
+# The build - on Linux AND on Windows.
+#
+# The two runners are not redundant. Windows is what the developers use, and
+# Linux is what the Docker image and the deployment use. A path that works on
+# Windows and breaks on Linux is a real bug (see the audit finding P1-01: the
+# solution file said "src/" while the folder on disk is "SRC/"), and only a
+# Linux build catches it.
+# ============================================================================
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET ${{ env.DOTNET_VERSION }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore
+        run: dotnet restore UserManagement.slnx
+
+      - name: Build
+        run: dotnet build UserManagement.slnx --configuration Release --no-restore
+
+      # The solution file must reference the projects with the EXACT case of
+      # the folders on disk. On Windows a wrong case builds fine, so the check
+      # runs on the Linux runner only - there it is a hard failure.
+      - name: Verify the solution paths match the folders on disk (case-sensitive)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          failed=0
+          while read -r path; do
+            [ -z "$path" ] && continue
+            if [ ! -f "$path" ]; then
+              echo "::error::The solution references '$path', which does not exist on disk."
+              echo "::error::On Linux the paths are case-sensitive - check the spelling and the case."
+              failed=1
+            fi
+          done < <(grep -oP '(?<=<Project Path=")[^"]+' UserManagement.slnx)
+
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::The solution file references a project that does not exist."
+            exit 1
+          fi
+          echo "Every project of the solution exists on disk with the exact same case."
+
+# ============================================================================
+# The .NET tests - against a real MongoDB replica set.
+#
+# The integration tests need a replica set because they exercise the
+# transactions and the unique indexes. A plain standalone MongoDB would not
+# catch a missing index, so the CI runs the SAME topology as the production.
+# ============================================================================
+  test-dotnet:
+    name: .NET tests (${{ matrix.suite }})
+    needs: build
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: tests/UserManagement.Api.Tests/UserManagement.Api.Tests.csproj
+            name: API
+          - project: tests/UserManagement.Web.Tests/UserManagement.Web.Tests.csproj
+            name: Web
+
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017/?replicaSet=rs0
+      MONGODB_TEST_URI: mongodb://127.0.0.1:27017/?replicaSet=rs0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET ${{ env.DOTNET_VERSION }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore
+        run: dotnet restore ${{ matrix.project }}
+
+      - name: Initialize the replica set
+        # A single-node replica set: the transactions and the unique indexes
+        # behave the same way as in a production cluster.
+        run: |
+          mongosh --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] })'
+          # Wait until the node is really the primary - the tests that write
+          # need a writable primary.
+          for i in $(seq 1 30); do
+            if mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true; then
+              echo "The replica set is ready."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::The replica set did not become ready in time."
+          exit 1
+
+      - name: Run the ${{ matrix.name }} tests
+        run: |
+          dotnet test ${{ matrix.project }} \
+            --configuration Release \
+            --logger "trx;LogFileName=${{ matrix.name }}.trx" \
+            --logger "console;verbosity=normal" \
+            --results-directory TestResults
+
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.name }}
+          path: TestResults/
+          retention-days: 14
+
+# ============================================================================
+# The OCR service tests - Python.
+#
+# The heavy engine tests (the ones that load the PaddleOCR model) need more
+# RAM than a GitHub runner has, and they take minutes. The CI runs the FAST
+# suite - the parsing, the normalisation and the metrics - and the heavy
+# suite stays a manual job.
+# ============================================================================
+  test-python:
+    name: OCR service tests
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install the dependencies
+        # The engine (paddlepaddle / paddleocr) is NOT installed here: it is
+        # ~2 GB and the fast suite does not need it.
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio fastapi httpx 'uvicorn[standard]' numpy 'opencv-python-headless' python-multipart
+
+      - name: Run the fast OCR suite
+        working-directory: services/paddleocr
+        run: python -m pytest test_main.py test_phase3.py -q --tb=short
+
+      - name: Check the metrics module
+        working-directory: services/paddleocr
+        run: |
+          python -c "
+          from app.metrics import REGISTRY
+          REGISTRY.counter('ci_probe_total', 'probe').increment(1)
+          text = REGISTRY.render()
+          assert 'ci_probe_total 1' in text, text
+          print('The metrics registry renders the exposition format correctly.')
+          "
+
+# ============================================================================
+# The Docker images.
+#
+# The images are BUILT but not PUSHED. A push of an image is a deployment, and
+# a deployment is never automatic.
+# ============================================================================
+  docker:
+    name: Docker (${{ matrix.image }})
+    needs: [ build, test-dotnet ]
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            dockerfile: SRC/UserManagement.Api/Dockerfile
+            tag: user-management-api
+          - image: web
+            dockerfile: SRC/UserManagement.Web/Dockerfile
+            tag: user-management-web
+          - image: paddleocr
+            dockerfile: services/paddleocr/Dockerfile
+            tag: thuctap-paddleocr
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          # The image is built but not pushed: the build is the check.
+          push: false
+          load: true
+          tags: ${{ matrix.tag }}:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Inspect the image
+        run: |
+          docker images ${{ matrix.tag }}:ci
+          # The image must not contain a secret. The check looks for the
+          # patterns of a committed credential.
+          if docker run --rm --entrypoint sh ${{ matrix.tag }}:ci -c \
+            "grep -rlE 'api_secret|ApiSecret|SecretKey=|password=|mongodb\+srv' /app 2>/dev/null | head -5" | grep -q .; then
+            echo "::error::The image seems to contain a secret."
+            exit 1
+          fi
+          echo "The image contains no secret."
+
+# ============================================================================
+# The quality checks - the formatting and the dependencies.
+# ============================================================================
+  quality:
+    name: Quality checks
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET ${{ env.DOTNET_VERSION }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore
+        run: dotnet restore UserManagement.slnx
+
+      - name: Check the formatting
+        # The check FAILS the job when a file is not formatted. The fix is
+        # `dotnet format` locally.
+        run: dotnet format UserManagement.slnx --verify-no-changes --verbosity diagnostic
+
+      - name: Check the dependencies for a known vulnerability
+        run: dotnet list UserManagement.slnx package --vulnerable --include-transitive
+
+      - name: Check that no secret is committed
+        run: |
+          # The files that must NEVER be in the repository.
+          failed=0
+          for pattern in "appsettings.*.local.json" "secrets.json" ".env"; do
+            if git ls-files | grep -qE "$pattern"; then
+              echo "::error::A secret file is committed: $pattern"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "No secret file is committed."
+
+# ============================================================================
+# The summary - the state of the pipeline in one place.
+# ============================================================================
+  summary:
+    name: Summary
+    needs: [ build, test-dotnet, test-python, docker, quality ]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Report the result
+        run: |
+          echo "### The result of the pipeline" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Job | Result |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Build (Linux + Windows) | ${{ needs.build.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| .NET tests | ${{ needs.test-dotnet.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| OCR tests | ${{ needs.test-python.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Docker images | ${{ needs.docker.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Quality checks | ${{ needs.quality.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Nothing was deployed. The deployment stays a manual act." >> "$GITHUB_STEP_SUMMARY"
+
+          # The pipeline FAILS when one of the important jobs failed.
+          if [ "${{ needs.build.result }}" != 'success' ] || \
+             [ "${{ needs.test-dotnet.result }}" != 'success' ] || \
+             [ "${{ needs.test-python.result }}" != 'success' ] || \
+             [ "${{ needs.docker.result }}" != 'success' ] || \
+             [ "${{ needs.quality.result }}" != 'success' ]; then
+            echo "::error::One of the checks failed - the pipeline is red."
+            exit 1
+          fi

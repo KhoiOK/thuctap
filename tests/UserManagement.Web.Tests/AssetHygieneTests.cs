@@ -38,19 +38,41 @@ public class AssetHygieneTests : IAsyncLifetime
     /// <summary>
     /// The root of the Web project, resolved from the test assembly location.
     /// </summary>
+    /// <remarks>
+    /// Both "SRC" and "src" are accepted. The folder on disk is "SRC", but a
+    /// case-sensitive lookup would fail on a checkout where it was renamed, and a
+    /// case-insensitive one would fail on the Linux CI runner if the folder were
+    /// ever "src". Trying both spellings makes the lookup work everywhere.
+    /// </remarks>
     private static string WebProjectRoot
     {
         get
         {
+            string[] sourceFolderNames = { "SRC", "src" };
+
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
-            while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "SRC")))
+            DirectoryInfo? repoRoot = null;
+
+            while (dir is not null)
             {
+                if (sourceFolderNames.Any(name => Directory.Exists(Path.Combine(dir.FullName, name))))
+                {
+                    repoRoot = dir;
+                    break;
+                }
+
                 dir = dir.Parent;
             }
 
-            if (dir is null) throw new InvalidOperationException("Could not locate the repository root.");
+            if (repoRoot is null) throw new InvalidOperationException("Could not locate the repository root.");
 
-            return Path.Combine(dir.FullName, "SRC", "UserManagement.Web");
+            foreach (var name in sourceFolderNames)
+            {
+                var candidate = Path.Combine(repoRoot.FullName, name, "UserManagement.Web");
+                if (Directory.Exists(candidate)) return candidate;
+            }
+
+            throw new InvalidOperationException("Could not locate the UserManagement.Web project folder.");
         }
     }
 

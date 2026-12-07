@@ -1,7 +1,19 @@
 <Solution>
-  <Folder Name="/src/">
-    <Project Path="src/UserManagement.Api/UserManagement.Api.csproj" />
-    <Project Path="src/UserManagement.Web/UserManagement.Web.csproj" />
+  <!--
+    The paths use the EXACT case of the folders on disk: "SRC", not "src".
+
+    Windows filesystems are case-insensitive, so a mismatch builds fine there and
+    only breaks on Linux (the Docker build and the CI runner) with MSB3202 /
+    "project file does not exist". The repository was renamed from "src/" to
+    "SRC/" at some point and these paths were never updated - the audit finding
+    P1-01 of Phase 0.
+
+    Rule for the future: any path in this file, in a .csproj or in a build
+    script must match the case of the folder on disk exactly.
+  -->
+  <Folder Name="/SRC/">
+    <Project Path="SRC/UserManagement.Api/UserManagement.Api.csproj" />
+    <Project Path="SRC/UserManagement.Web/UserManagement.Web.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/UserManagement.Api.Tests/UserManagement.Api.Tests.csproj" />

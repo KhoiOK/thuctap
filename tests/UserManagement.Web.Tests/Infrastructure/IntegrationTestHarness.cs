@@ -138,7 +138,8 @@ public class IntegrationTestHarness : IAsyncLifetime, IDisposable
     /// insert (not the bootstrap of the API) so the test does not depend on the order
     /// in which the API host and the indexes come up.
     /// </summary>
-    private async Task EnsureAdminAccountAsync()    {
+    private async Task EnsureAdminAccountAsync()
+    {
         using var scope = _apiHost!.Services.CreateScope();
         var accounts = scope.ServiceProvider.GetRequiredService<IAccountRepository>();
         var passwords = scope.ServiceProvider.GetRequiredService<UserManagement.Api.Auth.IPasswordService>();

@@ -11,6 +11,7 @@ using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.FileStorage;
 using UserManagement.Api.Http;
 using UserManagement.Api.Middleware;
+using UserManagement.Api.Observability;
 using UserManagement.Api.Ocr;
 using UserManagement.Api.Services;
 
@@ -29,6 +30,48 @@ builder.Configuration.AddJsonFile(
     $"appsettings.{builder.Environment.EnvironmentName}.local.json",
     optional: true,
     reloadOnChange: true);
+
+// ---------------------------------------------------------------------------
+// The structured logging (Phase 8).
+//
+// In production the log goes to STDOUT as JSON, one object per line, which is
+// what a log collector (Loki, the Elastic agent, CloudWatch, a Docker log
+// driver) can parse without a regex. On a developer's machine a human-readable
+// line is nicer, so the two formats are chosen by the environment.
+//
+// The JSON formatter carries the structured fields (the correlation id, the
+// elapsed time, the status code) as FIELDS, not as a formatted sentence, so
+// they can be queried and graphed.
+//
+// The scope of the correlation id is included by the JsonConsoleFormatter
+// (IncludeScopes = true), so every line of a request carries the same trace
+// id. That is what joins a log line with a metric with an audit record.
+// ---------------------------------------------------------------------------
+builder.Logging.AddConfiguration(builder.Configuration.GetSection("Logging"));
+
+// The default host already registered a console provider. A second one would
+// write every line twice, so the providers are cleared first.
+builder.Logging.ClearProviders();
+
+if (builder.Environment.IsDevelopment())
+{
+    builder.Logging.AddSimpleConsole(options =>
+    {
+        options.SingleLine = true;
+        options.TimestampFormat = "yyyy-MM-dd HH:mm:ss.fff ";
+        options.UseUtcTimestamp = true;
+    });
+}
+else
+{
+    builder.Logging.AddJsonConsole(options =>
+    {
+        options.IncludeScopes = true;
+        options.TimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffZ";
+        options.UseUtcTimestamp = true;
+        options.JsonWriterOptions = new System.Text.Json.JsonWriterOptions { Indented = false };
+    });
+}
 
 // =================== Services ===================
 
@@ -166,26 +209,58 @@ builder.Services.AddHttpClient<IPaddleOcrClient, PaddleOcrClient>((sp, client) =
 //   - the environment variable "MONGODB_URI" (highest priority), or
 //   - "ConnectionStrings:MongoDb" in the configuration (which can itself be fed by
 //     user-secrets, an env var, or a deployment secret store).
+//
+// PHASE 8 CHANGE: the value is read INSIDE the registration lambda, not here.
+//
+// The reason is a bug that was found while writing the observability tests: the
+// configuration of the test host is added by the host builder, and the host
+// builder only runs at `builder.Build()` — which is LATER than this line. So a
+// value that was read here would miss every configuration source that the host
+// builder adds, and an EMPTY value in appsettings.json (which is the committed
+// default, because the real value is a secret) would win over the real one and
+// crash the application with a driver error instead of a clear message.
+//
+// Reading it inside the lambda means:
+//   - the value is resolved when the client is first used, i.e. after the whole
+//     configuration is in place;
+//   - an empty value is treated as "not configured" and produces the
+//     actionable message below instead of a driver exception.
 // ---------------------------------------------------------------------------
 builder.Services.Configure<MongoDbOptions>(builder.Configuration.GetSection(MongoDbOptions.SectionName));
 
-var mongoConnectionString =
-    Environment.GetEnvironmentVariable("MONGODB_URI")
-    ?? builder.Configuration.GetConnectionString("MongoDb")
-    ?? throw new InvalidOperationException(
-        "The MongoDB connection string must be configured. Set the environment variable " +
-        "'MONGODB_URI' or the configuration key 'ConnectionStrings:MongoDb'.");
+builder.Services.AddSingleton<IMongoClient>(sp =>
+{
+    var mongoConnectionString =
+        Environment.GetEnvironmentVariable("MONGODB_URI")
+        ?? builder.Configuration.GetConnectionString("MongoDb");
 
-var mongoOptions = builder.Configuration.GetSection(MongoDbOptions.SectionName).Get<MongoDbOptions>()
-                   ?? new MongoDbOptions();
+    // An empty or blank value means "not configured". The committed
+    // appsettings.json carries an empty placeholder on purpose (the real value
+    // is a secret), so this is the NORMAL state of a fresh checkout.
+    if (string.IsNullOrWhiteSpace(mongoConnectionString))
+    {
+        throw new InvalidOperationException(
+            "The MongoDB connection string must be configured. Set the environment variable " +
+            "'MONGODB_URI' or the configuration key 'ConnectionStrings:MongoDb'.");
+    }
 
-var mongoClientSettings = MongoClientSettings.FromConnectionString(mongoConnectionString);
-mongoClientSettings.ServerSelectionTimeout = TimeSpan.FromSeconds(mongoOptions.ServerSelectionTimeoutSeconds);
-mongoClientSettings.ConnectTimeout = TimeSpan.FromSeconds(mongoOptions.ConnectTimeoutSeconds);
-mongoClientSettings.RetryWrites = true;
-mongoClientSettings.RetryReads = true;
+    var mongoOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MongoDbOptions>>().Value;
 
-builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(mongoClientSettings));
+    var mongoClientSettings = MongoClientSettings.FromConnectionString(mongoConnectionString);
+    mongoClientSettings.ServerSelectionTimeout = TimeSpan.FromSeconds(mongoOptions.ServerSelectionTimeoutSeconds);
+    mongoClientSettings.ConnectTimeout = TimeSpan.FromSeconds(mongoOptions.ConnectTimeoutSeconds);
+    mongoClientSettings.RetryWrites = true;
+    mongoClientSettings.RetryReads = true;
+
+    // Phase 8 - the observability of the database. The driver's command monitor
+    // records the duration and the outcome of every command that leaves the
+    // process, in one place. The command DOCUMENT is never read: it carries the
+    // filter, and a filter on an email or on a document number is personal data.
+    MongoCommandMonitor.Attach(mongoClientSettings);
+
+    return new MongoClient(mongoClientSettings);
+});
+
 builder.Services.AddSingleton<IMongoDbContext>(sp =>
 {
     var client = sp.GetRequiredService<IMongoClient>();
@@ -451,6 +526,13 @@ if (app.Environment.IsDevelopment())
 // or by the CORS policy - carries a traceable id.
 app.UseMiddleware<CorrelationIdMiddleware>();
 
+// The metrics middleware sits directly after the correlation id, so a metric and
+// a log line of the same request carry the same trace id. It is BEFORE the
+// exception handler on purpose: the handler turns an exception into a 500, and
+// the error rate must count it - a middleware that sat after the handler would
+// never see the failures.
+app.UseMiddleware<RequestMetricsMiddleware>();
+
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
 app.UseRouting();
@@ -480,6 +562,44 @@ app.MapGet("/health/live", () => Results.Ok(new { status = "ok" }))
    .AllowAnonymous()
    .ExcludeFromDescription();
 
+// ---------------------------------------------------------------------------
+// The metrics endpoint.
+//
+// It exposes the operational state of the API in the Prometheus text exposition
+// format: the request count, the request duration, the error rate, the OCR
+// duration and queue length, the RAM and the CPU of the process, and the
+// connectivity of MongoDB.
+//
+// It is ANONYMOUS on purpose: a Prometheus scraper has no session, and putting
+// it behind the JWT would mean the monitoring system needs a login. What it
+// exposes is the SHAPE of the traffic (a method, a status class, a route
+// template) and never its CONTENT: no document number, no name, no file path
+// and no user id ever enters a metric. If the deployment needs the endpoint to
+// be private, it is a network-level concern (a private subnet or a reverse
+// proxy), not something a token in the scrape config would solve.
+// ---------------------------------------------------------------------------
+app.MapGet("/metrics", async (IMongoDbContext mongo, CancellationToken ct) =>
+{
+    // The MongoDB connectivity is refreshed at scrape time: the gauge reports
+    // the state of the LAST ping, so a scrape is also a heartbeat.
+    try
+    {
+        await mongo.Database.RunCommandAsync<MongoDB.Bson.BsonDocument>(
+            new MongoDB.Bson.BsonDocument("ping", 1), cancellationToken: ct);
+        ApiMetrics.MongoUp.Set(1);
+    }
+    catch (Exception)
+    {
+        ApiMetrics.MongoUp.Set(0);
+    }
+
+    return Results.Text(
+        MetricsRegistry.Instance.Render(),
+        "text/plain; version=0.0.4; charset=utf-8");
+})
+.AllowAnonymous()
+.ExcludeFromDescription();
+
 app.MapGet("/health/ready", async (
     IMongoDbContext mongo,
     IPaddleOcrClient ocrClient,
@@ -492,11 +612,13 @@ app.MapGet("/health/ready", async (
     {
         await mongo.Database.RunCommandAsync<MongoDB.Bson.BsonDocument>(
             new MongoDB.Bson.BsonDocument("ping", 1), cancellationToken: ct);
+        ApiMetrics.MongoUp.Set(1);
     }
     catch (Exception ex)
     {
         databaseOk = false;
         databaseError = ex.GetType().Name;
+        ApiMetrics.MongoUp.Set(0);
     }
 
     var indexesOk = indexHealth.IsReady;

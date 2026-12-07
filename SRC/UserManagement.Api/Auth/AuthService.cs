@@ -68,7 +68,8 @@ public sealed record AccountSummary(
 /// <summary>
 /// Default <see cref="IAuthService"/> implementation.
 /// </summary>
-public sealed class AuthService : IAuthService{
+public sealed class AuthService : IAuthService
+{
     private readonly IAccountRepository _accounts;
     private readonly IPasswordService _passwords;
     private readonly ITokenService _tokens;

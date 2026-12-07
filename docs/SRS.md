@@ -16,7 +16,7 @@ Trong phạm vi:
 
 - Backend REST API.
 - Frontend ASP.NET Core MVC.
-- SQL Server và Entity Framework Core.
+- **MongoDB 7** và lớp truy cập dữ liệu dạng repository (không dùng ORM).
 - CRUD User và quản lý giấy tờ tùy thân.
 - Upload, xem, thay thế và xóa ảnh giấy tờ.
 - Validation, xử lý lỗi, logging và kiểm thử.
@@ -32,7 +32,7 @@ Ngoài phạm vi phiên bản 1.0:
 
 ### 1.3. Người sử dụng
 
-Admin thao tác qua website. Phiên bản demo chưa có xác thực và phân quyền, vì vậy chỉ được chạy trên máy phát triển hoặc môi trường mạng nội bộ/VPN được kiểm soát. Không công khai ứng dụng trên Internet.
+Admin thao tác qua website. Từ phiên bản 2.0 (sau Phase 1) ứng dụng **có** đăng nhập và phân quyền: mọi endpoint ngoài `/health` và các endpoint đăng nhập đều yêu cầu bearer token, và các thao tác quản trị yêu cầu vai trò Admin. Ứng dụng không được công khai trên Internet mà chưa có HTTPS và một cấu hình CORS chỉ cho phép origin của Frontend.
 
 ## 2. Công nghệ bắt buộc
 
@@ -41,12 +41,15 @@ Admin thao tác qua website. Phiên bản demo chưa có xác thực và phân q
 | Backend | .NET 10, ASP.NET Core Web API, Controller-based |
 | Frontend | ASP.NET Core MVC, Razor Views |
 | CSS | Tailwind CSS CLI |
-| Database | SQL Server |
-| ORM | Entity Framework Core 10, Code-First, Migrations |
+| Database | **MongoDB 7** (replica set — cần cho multi-document transaction) |
+| Truy cập dữ liệu | **Repository pattern** (`IUserRepository`, `IIdentityDocumentRepository`, ...); không dùng ORM |
 | Giao tiếp | HTTP/JSON |
 | Upload | multipart/form-data |
 | API documentation | Swagger/OpenAPI |
 | Unit test | xUnit |
+| Browser test | Playwright (Chromium) |
+| CI/CD | GitHub Actions |
+| Observability | `/metrics` theo chuẩn Prometheus, JSON log, health/readiness probe |
 
 Không sử dụng Tailwind CDN trong production.
 
@@ -64,9 +67,10 @@ ASP.NET Core MVC + Razor + Tailwind CSS
 UserManagement.Api
 ASP.NET Core Web API
   |
-  +---- SQL Server
+  +---- MongoDB 7 (replica set)
+  |         users, identityDocuments, accounts, auditLogs, ...
   |
-  +---- File Storage ngoài wwwroot
+  +---- Cloudinary (ảnh giấy tờ)  ──►  OCR service (PaddleOCR)
 ```
 
 Nguyên tắc:
@@ -75,12 +79,15 @@ Nguyên tắc:
 2. Frontend không truy cập trực tiếp database.
 3. Frontend gọi Backend API thông qua HttpClient.
 4. Backend chịu trách nhiệm nghiệp vụ, validation, database và lưu file.
-5. Database chỉ lưu metadata và đường dẫn tương đối của ảnh.
-6. Ảnh phải được lưu ngoài `wwwroot`.
+5. Database chỉ lưu metadata và `public_id` của ảnh.
+6. Ảnh được lưu trên Cloudinary, không lưu trong `wwwroot`.
 7. Connection string, API URL và thư mục lưu ảnh phải lấy từ cấu hình.
-8. Backend tổ chức theo Controller → Service → DbContext.
+8. Backend tổ chức theo Controller → Service → Repository.
 9. Frontend Controller nhận input, gọi API client và trả View.
 10. Sử dụng Dependency Injection, async/await, CancellationToken và ILogger.
+11. Truy vấn dữ liệu chỉ nằm trong tầng repository; tầng Service không
+    gọi MongoDB trực tiếp.
+12. Mọi truy vấn dùng filter có tham số — không nội suy chuỗi vào truy vấn.
 
 ## 4. Yêu cầu chức năng
 
@@ -256,19 +263,25 @@ Vẫn cho phép lưu. Nếu ngày hết hạn nhỏ hơn hôm nay, hiển thị 
 
 ## 6. Bảo mật và phi chức năng
 
-- Demo không có đăng nhập/phân quyền, chỉ chạy trong môi trường được kiểm soát.
-- Dùng HTTPS và CORS chỉ cho phép origin Frontend.
+- **Có** đăng nhập và phân quyền: JWT HS256 cho API, cookie phiên cho Web; các
+  endpoint quản trị yêu cầu vai trò Admin.
+- Dùng HTTPS và CORS chỉ cho phép origin Frontend (không dùng wildcard khi
+  có `AllowCredentials`).
 - Mọi POST form ở Frontend phải có anti-forgery token.
-- Dùng EF Core truy vấn có tham số.
+- Dùng truy vấn có tham số ở tầng repository.
 - Razor phải mã hóa đầu ra.
-- Không lưu ảnh trong `wwwroot`.
-- Không trả stack trace hoặc thông tin nhạy cảm.
+- Không lưu ảnh trong `wwwroot`; ảnh nằm trên Cloudinary.
+- Không trả stack trace hoặc thông tin nhạy cảm (lỗi trả về dạng ProblemDetails
+  RFC 9457 kèm `traceId`).
 - Không ghi đầy đủ số giấy tờ, email, số điện thoại vào log thông thường.
 - Log truy cập ảnh gồm thời điểm, địa chỉ nguồn, UserId, DocumentId và side.
 - Tên file lưu do server sinh.
 - `returnUrl` chỉ chấp nhận URL nội bộ hợp lệ bắt đầu bằng `/Users`.
 - Upload phải truyền stream, tránh đọc toàn bộ file vào bộ nhớ.
 - Sao lưu database và file storage đồng bộ.
+- **Metric và log không được chứa dữ liệu cá nhân**: chỉ dùng nhãn cố định
+  (method, status class, route template, tên policy), không dùng id người dùng,
+  số giấy tờ, email hay đường dẫn tệp.
 
 ## 7. Cấu hình
 
@@ -276,12 +289,18 @@ Backend:
 
 | Khóa | Ý nghĩa |
 |---|---|
-| `ConnectionStrings:Default` | SQL Server |
-| `FileStorage:RootPath` | Thư mục lưu ảnh ngoài `wwwroot` |
+| `ConnectionStrings:MongoDb` | Chuỗi kết nối MongoDB (biến môi trường `MONGODB_URI` được ưu tiên cao hơn) |
+| `MongoDb:DatabaseName` | Tên database; mặc định `UserManagementDb` |
+| `MongoDb:EnsureIndexesOnStartup` | Tạo index bắt buộc lúc khởi động; mặc định `true` |
+| `FileStorage:RootPath` | Thư mục lưu ảnh cục bộ (fallback khi không cấu hình Cloudinary) |
 | `FileStorage:MaxFileSizeBytes` | `5242880` |
 | `FileStorage:MaxRequestBodyBytes` | `11534336` |
-| `Cors:AllowedOrigins` | Origin Frontend |
+| `Cors:AllowedOrigins` | Origin Frontend (phải tường minh, không dùng `*`) |
 | `App:TimeZoneId` | `Asia/Ho_Chi_Minh` |
+| `Auth:JwtSigningKey` | Khoá ký HS256, tối thiểu 32 ký tự — **bắt buộc**, ứng dụng từ chối khởi động nếu thiếu |
+| `Ocr:BaseUrl` | Địa chỉ OCR service (mặc định `http://127.0.0.1:8100`) |
+| `Cloudinary:*` | `CloudName`, `ApiKey`, `ApiSecret`, `Folder` |
+| `RateLimiting:*` | `LoginPerMinute` (10), `ApiPerMinute` (240), `UploadPerMinute` (60), `OcrPerMinute` (20) |
 
 Frontend:
 
@@ -291,7 +310,8 @@ Frontend:
 | `Api:TimeoutSeconds` | Mặc định 30 giây |
 | `Display:TimeZoneId` | Múi giờ hiển thị; Windows dùng `SE Asia Standard Time` |
 
-Không hard-code các giá trị trên trong code.
+Không hard-code các giá trị trên trong code. Biến môi trường dùng `__` thay cho
+`:` (ví dụ `Auth__JwtSigningKey`).
 
 ## 8. Tài liệu liên quan
 
@@ -309,11 +329,13 @@ Nếu tài liệu mâu thuẫn, ghi nhận vào `NOTES.md` và yêu cầu xác n
 - Backend thực thi BR-01 đến BR-12.
 - Upload, thay ảnh và xóa ảnh đúng thứ tự.
 - Trả lỗi đúng contract.
-- Tạo database mới được bằng EF Core Migrations.
+- Database mới được tạo bằng cách khởi tạo index trong `MongoIndexInitializer`
+  (tương đương vai trò của EF Core Migrations trong bản gốc).
 - Không công khai file ảnh.
-- Build thành công, không có lỗi.
+- Build thành công trên **cả Windows và Linux**, không có lỗi.
 - Có README hướng dẫn cấu hình, chạy ứng dụng và tạo database.
 - Có kiểm thử các trường hợp thành công, validation, trùng dữ liệu và lỗi file storage.
+- Có `/health/live`, `/health/ready` và `/metrics` để giám sát.
 
 ## 9. Bổ sung (v2.1) — OCR giấy tờ và lưu trữ ảnh Cloudinary
 
@@ -343,7 +365,7 @@ Bản đặc tả đầy đủ của phần mở rộng nằm trong
 | Điều khoản | Bản gốc | v2.1 |
 |---|---|---|
 | 1.1 | OCR nằm ngoài phạm vi | OCR vào phạm vi, với điều kiện là dữ liệu gợi ý |
-| 1.3 | Api → SQL Server + File Storage | Api → SQL Server + Cloudinary |
+| 1.3 | Api → SQL Server + File Storage | Api → SQL Server + Cloudinary → *(sau Phase 2/6: Api → MongoDB + Cloudinary)* |
 | 1.4 | `IFileStorageService (LocalFileStorageService)` | `ICloudinaryStorage (CloudinaryStorage)` |
 | 1.6 | Khoá `FileStorage:RootPath` | Thêm section `Cloudinary` và `Ocr` |
 | 3.1 | Database lưu đường dẫn tương đối | Database lưu `public_id` |

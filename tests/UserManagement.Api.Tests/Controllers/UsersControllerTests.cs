@@ -71,14 +71,14 @@ public class UsersControllerTests : IAsyncLifetime
     private UserUpsertRequest Sample(string? email = null,
                                     string? phone = null,
                                     string name = "Nguyễn Văn A") => new()
-    {
-        FullName = name,
-        Email = email ?? UniqueEmail(),
-        PhoneNumber = phone ?? UniquePhone(),
-        DateOfBirth = new DateOnly(1995, 4, 20),
-        Gender = Gender.Male,
-        Address = "12 Lê Lợi, Q1"
-    };
+                                    {
+                                        FullName = name,
+                                        Email = email ?? UniqueEmail(),
+                                        PhoneNumber = phone ?? UniquePhone(),
+                                        DateOfBirth = new DateOnly(1995, 4, 20),
+                                        Gender = Gender.Male,
+                                        Address = "12 Lê Lợi, Q1"
+                                    };
 
     [Fact]
     public async Task Create_Valid_Returns_201_With_Location_Header()
