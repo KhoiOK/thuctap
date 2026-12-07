@@ -76,3 +76,6 @@ services/paddleocr/uvicorn*.log
 tools/OcrUiVerify/bin/
 tools/OcrUiVerify/obj/
 ocr-ui-*.png
+
+# ===== the scratch file used to hold the commit message =====
+.git-commit-msg.txt

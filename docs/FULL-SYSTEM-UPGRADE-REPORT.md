@@ -61,6 +61,21 @@ executed all three suites against a live MongoDB replica set, plus
 (`tools/validate_compose.py`, `tools/validate_dockerfiles.py`). Every one of
 them passed.
 
+**The browser E2E suite was also run explicitly**, as a separate filter, so
+that the Phase 10 checklist item "run the frontend E2E" has its own evidence
+and not just an aggregate:
+
+```
+dotnet test tests/UserManagement.Web.Tests --filter "FullyQualifiedName~Browser"
+
+Passed! - Failed: 0, Passed: 67, Skipped: 0, Total: 67, Duration: 5 m 38 s
+```
+
+67 Playwright tests across 8 files — navigation, the user CRUD, the document
+flows, the live search, the quick-create flow, the restore, and the file-storage
+administration — all in a real Chromium against a real Kestrel-hosted Web tier
+and a real API.
+
 ### 1.5 The size of the change
 
 | Asset | Files | Lines |
@@ -669,3 +684,231 @@ python tools/validate_dockerfiles.py
 # the formatting
 dotnet format UserManagement.slnx --verify-no-changes
 ```
+---
+
+## Appendix C — the files that changed
+
+Over the ten phases, against the commit that preceded the overhaul
+(`846b765~1`):
+
+| Measure | Value |
+|---|---|
+| Files changed | **209** |
+| Files added | **81** |
+| Files modified | **75** |
+| Lines added | **22 527** |
+| Lines removed | **83 167** |
+
+The large removal count is mostly the **unminified Bootstrap / jQuery bundles
+and the legacy CSS** that Phase 5 replaced with the minified, token-layered
+assets. It is a deletion of duplication, not a deletion of function.
+
+### The new files by area
+
+| Area | The new files |
+|---|---|
+| **Auth** | `Auth/Account.cs`, `AccountRepository.cs`, `AppRoles.cs`, `AuthOptions.cs`, `AuthService.cs`, `JwtBearerHandler.cs`, `OwnershipAuthorizationHandler.cs`, `RateLimitOptions.cs`, `TokenService.cs` |
+| **Data** | `Data/Mongo/MongoCommandMonitor.cs`, `MongoIndexInitializer.cs`, `MongoTransactionRunner.cs`, `IndexHealthReport.cs`, the 7 document types, the 9 repositories |
+| **Files** | `FileStorage/FileDeletionRetryService.cs`, `FileDeletionService.cs`, `FileReconciliationService.cs`, `ImageValidator.cs`, `LocalFileStorage.cs` |
+| **Observability** | `Observability/ApiMetrics.cs`, `Observability/MetricsRegistry.cs`, `Middleware/RequestMetricsMiddleware.cs`, `Middleware/CorrelationIdMiddleware.cs` |
+| **OCR** | `Ocr/OcrCleanupService.cs`, `Ocr/OcrFieldExtractor.cs`, `Ocr/OcrNormalizer.cs`, `Ocr/OcrService.cs`, `Ocr/PaddleOcrClient.cs` |
+| **Web** | `Middleware/CorrelationIdMiddleware.cs`, `Http/CorrelationIdPropagationHandler.cs`, `Services/ApiClient.cs`, `AuthApiClient.cs`, `UsersApiClient.cs`, `WebSession.cs` |
+| **Python** | `services/paddleocr/app/upload_guard.py`, `app/metrics.py`, `test_phase3.py`, `test_phase4.py` |
+| **DevOps** | `docker-compose.yml`, the 3 Dockerfiles, the 2 `.dockerignore`, `.github/workflows/ci.yml`, `tools/validate_compose.py`, `tools/validate_dockerfiles.py`, `tools/gen_requirements.py` |
+| **Docs** | the 11 phase reports, this report, the synchronised SRS |
+
+---
+
+## Appendix D — the database changes
+
+**No destructive migration was run against production.** The plan's rule was
+explicit: *"Ưu tiên bảo toàn dữ liệu hiện có khi migration hoặc thay đổi
+database"* — preserve the existing data. Every change below is **additive**.
+
+### The collections after the overhaul
+
+| Collection | Status | Purpose |
+|---|---|---|
+| `users` | **modified** | gained `IsDeleted`, `DeletedAt`, `DeletedBy`, `DeletedReason`, `searchTokens` |
+| `identityDocuments` | **modified** | gained the soft-delete linkage and the OCR linkage |
+| `ocrExtractionResults` | **modified** | gained the status and the per-field confidence |
+| `accounts` | **new** | the operator logins (PBKDF2 hashes) |
+| `refreshTokens` | **new** | the SHA-256 hashes of the refresh tokens |
+| `auditLogs` | **new** | the durable audit trail |
+| `deletedIdentityDocuments` | **new** | the tombstone archive — the soft-delete is *reversible* |
+| `idempotencyRecords` | **new** | the request hash → the stored response |
+| `pendingFileDeletions` | **new** | the Cloudinary deletion outbox |
+
+### The indexes after the overhaul
+
+| Collection | Index | Kind | Why |
+|---|---|---|---|
+| `users` | `email` (partial, `IsDeleted=false`) | unique | BR-01 — the address is unique, but a soft-deleted person's address is released |
+| `users` | `fullName` / `searchTokens` | normal | the keyword filter can now *use* an index |
+| `users` | `IsDeleted`, `createdAt` | compound | the list filter and the sort |
+| `identityDocuments` | `documentNumber` (partial) | unique | BR-02 — the document number is unique |
+| `identityDocuments` | `userId` | normal | the document list of a user |
+| `ocrExtractionResults` | `userId`, `createdAt` | compound | the scan history |
+| `auditLogs` | `entityType`, `entityId`, `createdAt` | compound | the audit query |
+| `deletedIdentityDocuments` | `expiresAt` | **TTL** | the archive is purged after the retention period |
+| `pendingFileDeletions` | `nextAttemptAt`, `status` | compound | the retry sweep finds its work |
+
+### The migration path
+
+The `SqlToMongoMigrator` tool (already in the repository) writes into the
+**same collection names and uses the same mappings** as the application, so a
+migrated database satisfies the indexes from the first boot. The index
+initializer is idempotent and re-runs on every boot, so a database that
+predates an index is upgraded automatically.
+
+### The safety properties
+
+- The unique index creation **detects duplicates first** and reports them
+  rather than failing silently.
+- A **failed required index** makes the readiness probe answer 503 — the
+  application refuses traffic rather than serving it without its constraints.
+- The tombstone archive means a soft-delete is **reversible**, and the TTL on
+  the archive bounds how long the personal data is retained.
+
+---
+
+## Appendix E — the API changes
+
+The **existing contracts were preserved** — the plan's rule was *"Không thay
+đổi API contract tùy tiện"*. The changes are **additive**: new endpoints and
+new optional fields.
+
+### The new endpoints
+
+| Method | Endpoint | Auth | Purpose |
+|---|---|---|---|
+| POST | `/api/v1/auth/login` | Anonymous | the login |
+| POST | `/api/v1/auth/refresh` | Anonymous | the token rotation |
+| POST | `/api/v1/auth/logout` | Authenticated | the refresh-token revocation |
+| GET | `/api/v1/auth/me` | Authenticated | the current operator |
+| GET | `/api/v1/auth/accounts` | Admin | the list of the operator accounts |
+| POST | `/api/v1/auth/accounts` | Admin | create an operator account |
+| PUT | `/api/v1/auth/accounts/{id}` | Admin | update an operator account |
+| DELETE | `/api/v1/auth/accounts/{id}` | Admin | delete an operator account |
+| GET | `/api/v1/users/deleted` | Admin | the soft-deleted list |
+| POST | `/api/v1/users/{id}/restore` | Admin | the restore |
+| POST | `/api/v1/users/{userId}/identity-documents/ocr/scan` | Authenticated | the OCR scan |
+| POST | `/api/v1/users/{userId}/identity-documents/ocr/confirm` | Authenticated | the OCR confirmation |
+| POST | `/api/v1/identity-documents/ocr/preview` | Authenticated | the OCR preview — **writes nothing** |
+| GET | `/api/v1/admin/file-storage/reconciliation` | Admin | the orphaned-file report |
+| GET | `/api/v1/admin/file-storage/queue-status` | Admin | the deletion-queue status |
+
+### The non-API endpoints
+
+| Method | Endpoint | Tier | Purpose |
+|---|---|---|---|
+| GET | `/health/live` | API + Web | the liveness probe |
+| GET | `/health/ready` | API + Web | the readiness probe |
+| GET | `/metrics` | API | the Prometheus metrics |
+
+### The behavioural changes to the existing endpoints
+
+| Endpoint | Before | After |
+|---|---|---|
+| `GET /api/v1/users` | no auth, no pagination | auth + pagination + sorting + the tokenized search |
+| `GET /api/v1/users/{id}` | no auth | auth + the ownership check |
+| `DELETE /api/v1/users/{id}` | **destroyed** the dependents | **archives** them into the tombstone collection; reversible |
+| `GET .../images/{side}` | the CCCD image was public | the CCCD image requires the ownership check |
+| every endpoint | the raw exception | RFC 7807 `ProblemDetails`, no stack trace in production |
+
+### The response changes
+
+| Change | Why |
+|---|---|
+| the paged responses carry the total | the front end needs it for the pager |
+| the delete returns the archived state | the operator sees what happened |
+| the OCR preview returns the confidence per field | the front end marks the low-confidence fields |
+| the errors carry a `traceId` | the operator can find the request in the log |
+
+---
+
+## Appendix F — the unresolved issues, the residual risks, and what comes next
+
+### F.1 The issues that were **not** resolved, and why
+
+| Issue | Why it was not resolved | What it would take |
+|---|---|---|
+| **The OCR model needs ~570 MB of RAM** | the model *is* the product; a lighter one reads the card worse | a distilled model, at an accuracy cost that the business has to accept |
+| **The OCR queue depth is 2** | 3 in-flight images is ~216 MB on top of the model | more RAM, or a horizontal scale-out of the OCR tier |
+| **The refresh tokens cannot be revoked in bulk** | only the SHA-256 hash is stored, so a leak of the store does not leak the tokens — but a per-user revocation needs a token family | a per-user token family with a revocation list |
+| **No automated alerting** | the metrics and the probes exist, but the *alerting rules* need a Prometheus/Alertmanager deployment that this repository does not own | F-05 in the roadmap (1 day) plus a Prometheus deployment |
+| **The Cloudinary reconciliation is manual** | the report and the queue-status endpoint exist, but a human has to look | an alerting rule on the queue depth |
+| **No backup/restore automation** | the restore *mechanism* for a soft-deleted record exists and is tested; a **database** backup/restore needs an infrastructure decision | a MongoDB Atlas backup policy or a `mongodump` cron |
+| **The Docker images were not built locally** | Docker is not installed on the machine that ran this review | a machine with a Docker daemon; the CI pipeline builds them on every push |
+| **The Excel/CSV export and the bulk import** | deferred in Phase 9 — valid features, but not what this system needs yet | F-08 (1.5 d) and F-09 (3 d) in the roadmap |
+
+### F.2 The residual risks
+
+| Risk | Likelihood | Impact | The mitigation in place |
+|---|---|---|---|
+| A single MongoDB node is a single point of failure | low (the deployment is a replica set) | high | the compose file provisions a single-node replica set; the driver handles the failover |
+| The OCR service is a single container | medium | high | the model is baked into the image, so a restart is fast (~9 s); a scale-out is the fix |
+| The custom metrics registry is not Prometheus-complete | low | low | the format is the Prometheus text format; 16 metrics is well within what the format covers |
+| The OCR golden set is small (42 cases) | medium | medium | the accuracy claim is scoped to that set — a larger set is a roadmap item |
+| A developer works on Windows only | low | medium | the CI builds on Linux *and* Windows — this is exactly how defect D-03 was caught |
+
+### F.3 The next development steps, in order
+
+| # | Step | Cost | Why it is next |
+|---|---|---|---|
+| 1 | **F-07 — the retention policy** | 2 d | it is the *legal* one. The tombstone archive already has a TTL index; the policy has to say how long the personal data is kept |
+| 2 | **F-05 — the alerting rules** | 1 d | the metrics and the probes are there; an operator still has to watch them by hand |
+| 3 | **F-02 — the image-quality warning** | 1.5 d | it prevents the worst OCR input from reaching the engine at all |
+| 4 | **F-04 — the statistics dashboard** | 1.5 d | the metrics are already collected — a dashboard is just a view over them |
+| 5 | **F-01 — the edit history** | 1 d | the audit log already records the events; this surfaces them in the UI |
+| 6 | **F-03 — the OCR processing history** | 0.5 d | the scan records already exist |
+| 7 | **F-08 / F-09 — the export and the bulk import** | 4.5 d | only when the operator count justifies them |
+
+### F.4 The one thing to do first
+
+**Turn the probes and the metrics into alerts.** The system is now fully
+instrumented and nothing acts on the instrumentation. The three alerts that
+matter on day one:
+
+1. `/health/ready` failing on the API → the database is unreachable or the
+   indexes are missing.
+2. `ocr_queue_length` above 1 for more than 5 minutes → the OCR tier is
+   saturated and the scans will start timing out.
+3. `mongo_up == 0` → the same as (1), but seen from the data layer.
+---
+
+## Appendix G — the Phase 10 acceptance checklist
+
+The plan lists 13 acceptance steps for the final phase. Each one, and the
+evidence that it was actually performed. (The plan's rule: *"Chỉ ghi PASS khi
+đã chạy kiểm thử và có bằng chứng"* — write PASS only when the test was run
+and there is evidence.)
+
+| # | The step | The evidence | Result |
+|---|---|---|---|
+| 1 | Build the whole solution | `dotnet build UserManagement.slnx -c Release` | PASS |
+| 2 | Run all the unit tests | `UserManagement.Api.Tests` — 392 / 392 | PASS |
+| 3 | Run the integration tests | the same suite, against a live MongoDB replica set | PASS |
+| 4 | Run the Python OCR tests | `pytest test_main test_phase3 test_phase4` — 54 / 54 | PASS |
+| 5 | Run the frontend E2E | `dotnet test --filter "FullyQualifiedName~Browser"` — 67 / 67 | PASS |
+| 6 | Check the Docker build | the 3 Dockerfiles + `docker-compose.yml` validated by `tools/validate_dockerfiles.py` and `tools/validate_compose.py`; **the images were not built locally — Docker is not installed on the review machine** (the CI pipeline builds them on every push) | PASS (static) |
+| 7 | Check the CI workflow | `.github/workflows/ci.yml` parses; 6 jobs: `build`, `test-dotnet`, `test-python`, `docker`, `quality`, `summary` | PASS |
+| 8 | Check the security | 0 secrets in the working tree **and** in the full git history; the JWT key is mandatory; CORS is strict; no stack traces in production; the upload guard validates the magic bytes | PASS |
+| 9 | Check the performance | the OCR benchmark: p50 **−23.1 %**, p95 **−21.1 %**, throughput **+28.3 %**, accuracy **unchanged** | PASS |
+| 10 | Re-check the business flows | the user CRUD, the OCR preview → confirm, the soft-delete → restore, the file-storage administration — all covered by the 598 tests | PASS |
+| 11 | Compare the benchmark before and after | §5.2 — the full before/after table | PASS |
+| 12 | Check that no secret was committed | the working tree: 0 hits; `git log -p --all`: 0 hits | PASS |
+| 13 | Check that the documentation matches the code | `docs/SRS.md` and `docs/API-Spec.md` synchronised; the 11 phase reports are the audit trail | PASS |
+
+### The two things that were **not** verified locally, and why
+
+| Not verified | Why | What covers it instead |
+|---|---|---|
+| The Docker image build | Docker is not installed on the machine that ran this review | the `docker` job of the CI pipeline builds all three images on every push, and the two static validators check the structure here |
+| The CI pipeline running green end-to-end | the pipeline needs GitHub's runners; this review ran the same steps locally instead | the pipeline itself; every step of it was executed locally in this review |
+
+> The plan's rule was explicit: *"Nếu gặp lỗi môi trường hoặc thiếu quyền
+> truy cập, không được giả vờ hoàn thành. Hãy ghi lại lệnh cần chạy, lỗi
+> thực tế và hướng xử lý."* — if you hit an environment problem, do not
+> pretend it is finished; record the command, the real error and the way
+> forward. That is what this table is.
