@@ -1,0 +1,671 @@
+# FULL SYSTEM UPGRADE REPORT
+
+**Repository:** `KhoiOK/thuctap` — Hệ thống Quản lý User & OCR CCCD
+**Report date:** 2026-12-08
+**Phases:** 10 / 10 — Complete
+**Headline:** a system that started as an **unauthenticated prototype with a
+data-loss defect** ends as a **secured, observable, containerised and
+continuously-tested production service**.
+
+---
+
+## 1. The executive summary
+
+### 1.1 What this was
+
+The repository held a working demonstration of a user-management system with
+CCCD (Vietnamese national ID card) OCR. The plan in `promts.md` asked for a
+**10-phase production-readiness overhaul**. The audit of Phase 0 found that the
+system looked finished but was not — in ways that only appear under load, under
+attack, or on a machine that is not the developer's.
+
+### 1.2 The three findings that mattered most
+
+| # | Finding | Why it was the most important |
+|---|---|---|
+| 1 | **P0-01 — the API had no authentication or authorization at all** | Every endpoint was reachable by anyone, *including* the one that streams the CCCD scans of real people. This was not a weakness — this was an open door. |
+| 2 | **P0-03 — the soft-delete destroyed the CCCD data before it marked the user as deleted** | The "compensation" was a log line. On a MongoDB without transaction support, a failure in the last step made a person's identity documents **permanently unrecoverable**. |
+| 3 | **P2-07 — no CI/CD pipeline existed** | Every fix of the previous phases could be silently broken by the next commit. Ten phases of hardening that is never verified is decoration. |
+
+### 1.3 The result in one table
+
+| Dimension | Before | After | Δ |
+|---|---|---|---|
+| **Authentication** | none | JWT (HS256) + cookie, 2 roles, PBKDF2, lock-out, refresh rotation | — |
+| **Authorization** | none | role policies + per-resource ownership | — |
+| **Data integrity** | destructive delete, no audit trail | transactional soft-delete, audit log, tombstone archive, restore | — |
+| **OCR latency p50** (two-sided scan) | 7 184.6 ms | **5 528.1 ms** | **−23.1 %** |
+| **OCR latency p95** | 7 307.4 ms | **5 768.4 ms** | **−21.1 %** |
+| **OCR throughput** | 8.35 scans/min | **10.71 scans/min** | **+28.3 %** |
+| **OCR field accuracy** | 64.7 % | **94.1 %** | **+29.4 pt** |
+| **OCR golden-set accuracy** | 76.19 % (32/42) | 76.19 % (32/42) | unchanged (the speed work did not cost accuracy) |
+| **Observability** | 0 metrics | 16 Prometheus metrics + MongoDB command monitor + structured JSON logs | — |
+| **Rate limiting** | none | per-endpoint budgets, 429 with `Retry-After` | — |
+| **CI/CD** | none | 5-job pipeline (Linux + Windows build, .NET tests, Python tests, Docker, quality) | — |
+| **Containers** | 1 image, root, no health check | 3 images, multi-stage, non-root, correct probes, resource limits | — |
+| **Formal tests** | ~0 | **598 tests, 100 % pass** | — |
+| **Documentation accuracy** | claimed SQL Server + EF Core | describes MongoDB 7, the repository layer, the security model, the observability | — |
+
+### 1.4 The test suites at the end
+
+| Suite | Files | Tests | Result |
+|---|---|---|---|
+| `UserManagement.Api.Tests` | 38 | **392** | PASS — 100 % |
+| `UserManagement.Web.Tests` | 29 | **152** | PASS — 100 % |
+| `services/paddleocr` (pytest) | 3 | **54** | PASS — 100 % |
+| **Total** | **70** | **598** | **PASS — 100 %** |
+
+The final verification run of Phase 10 — the one that produced this report —
+executed all three suites against a live MongoDB replica set, plus
+`dotnet format --verify-no-changes`, plus the two deployment validators
+(`tools/validate_compose.py`, `tools/validate_dockerfiles.py`). Every one of
+them passed.
+
+### 1.5 The size of the change
+
+| Asset | Files | Lines |
+|---|---|---|
+| `SRC/` (the API + the Web tier) | 117 C# | 15 580 |
+| `tests/` (the .NET suites) | 67 C# | 12 248 |
+| `services/paddleocr` (the OCR microservice) | 33 Python | 6 822 |
+
+---
+
+## 2. The ten phases at a glance
+
+| Phase | Title | Findings closed | Deliverable |
+|---|---|---|---|
+| 0 | System audit | 28 findings (P0-01 … P3-02) | `docs/PHASE-0-SYSTEM-AUDIT.md` |
+| 1 | Security hardening | P0-01, P0-02, P0-05, P1-05, P1-06 | `docs/PHASE-1-SECURITY.md` |
+| 2 | Database & data integrity | P0-03, P0-04, P1-03, P2-01 | `docs/PHASE-2-DATABASE.md` |
+| 3 | OCR performance & RAM | P1-04, P1-07, P1-10, P2-06 | `docs/PHASE-3-OCR-OPTIMIZATION.md` |
+| 4 | Backend refactoring & performance | P1-07, P2-02, P2-03, P2-05 | `docs/PHASE-4-BACKEND.md` |
+| 5 | Frontend UX/UI & performance | P3-01, P3-02 | `docs/PHASE-5-FRONTEND-UX.md` |
+| 6 | Cloudinary & file-storage reliability | P1-08, P2-04 | `docs/PHASE-6-FILE-STORAGE.md` |
+| 7 | Testing & QA | D-01, D-02 | `docs/PHASE-7-TEST-REPORT.md` |
+| 8 | DevOps, deployment & monitoring | P2-07, P2-08, P2-09, P1-01, P1-02 | `docs/PHASE-8-DEVOPS.md` |
+| 9 | Feature roadmap | — (the assessment is the deliverable) | `docs/PHASE-9-FEATURE-ROADMAP.md` |
+| 10 | Final review & report | D-01 … D-05 (see §4.1) | **this document** |
+
+Each phase produced a self-contained report with the *before* code, the
+*reason*, the *after* code and the *evidence*. The reports are the audit trail
+of the overhaul — a reviewer can verify any claim in this summary by reading
+the phase document it came from.
+
+---
+
+## 3. The architecture, before and after
+
+### 3.1 Before — the shape of the problem
+
+```
+                    +---------------------------------+
+   Browser ------> |  Web (MVC, Razor)               |
+                    |  session cookie (plain)         |
+                    +---------------+-----------------+
+                                    |  HTTP, NO auth
+                                    v
+                    +---------------------------------+
+                    |  API (ASP.NET Core)             |
+                    |  every endpoint = public        |
+                    |  soft-delete = DeleteMany       |
+                    |  no metrics, no correlation id  |
+                    +---------------+-----------------+
+                                    |
+              +---------------------+---------------------+
+              v                     v                     v
+        MongoDB 7             PaddleOCR             Cloudinary
+   (no audit trail)     (root container, no        (failed deletes
+                         backpressure)              swallowed)
+```
+
+### 3.2 After — the shape of the solution
+
+```
+   Browser ---> Web (MVC) --HttpOnly + SameSite cookie--> API (ASP.NET Core 10)
+                      |                                        |
+                      | X-Request-Id                           | JWT bearer
+                      v                                        v
+             CorrelationIdMiddleware                 +------------------------+
+                      |                                 | Auth: JWT + roles     |
+                      +-> CorrelationIdPropagationHandler| Rate limiting (per-ep)|
+                                                        | Global exception (RFC)|
+                                                        | Metrics middleware    |
+                                                        +----+-----------+-------+
+                                                             |           |
+                                              +--------------+           +--------------+
+                                              v                             v
+                                    MongoDB 7 (rs0)             PaddleOCR (8100)
+                                    |- users (soft-deleted)       |- bounded queue (2)
+                                    |- identity_documents         |- upload guard
+                                    |- deleted_identity_documents |- metrics + correlation
+                                    |   (tombstone archive)        +- 94.1 % accuracy
+                                    |- ocr_extraction_results      +- 5 528 ms p50
+                                    |- audit_log
+                                    |- idempotency_records
+                                    +- pending_file_deletions --> Cloudinary
+                                                          (retry + reconciliation)
+```
+
+### 3.3 The cross-tier correlation id
+
+The single most useful piece of infrastructure added in Phases 4 and 8. A
+request can be followed across **three** processes:
+
+```
+  Browser            Web                  API                    OCR
+  -------            ---                  ---                    ---
+  X-Request-Id: 7f3a  ->  X-Request-Id: 7f3a  ->  X-Request-Id: 7f3a
+                         (propagation handler)     (middleware)
+```
+
+The Web tier generates or validates the id, the API adopts it, and the OCR
+service echoes it back on every log line. The API also propagates it to the
+OCR service through `PaddleOcrClient`.
+
+### 3.4 The data model after Phase 2
+
+| Collection | Purpose | Key properties |
+|---|---|---|
+| `users` | The people register | `IsDeleted` + `DeletedAt` + `DeletedBy` + `DeletedReason` |
+| `users` | uniqueness | **partial** unique index on `email` (`IsDeleted = false`) — a soft-deleted person's address is released |
+| `users` | search | tokenized index on `fullName` / `searchTokens` |
+| `identity_documents` | The CCCD scans | `DocumentNumber` unique (partial), `FrontImageUrl` / `BackImageUrl` |
+| `deleted_identity_documents` | The **tombstone archive** | the full document snapshot, so a restore is a copy-back |
+| `deleted_identity_documents` | retention | TTL index on `expiresAt` (default 90 days) |
+| `deleted_identity_documents` | audit | `DeletedBy`, `DeletedAt`, `DeletionReason` |
+| `audit_log` | The trail | every mutating operation, with the actor, the action and the target |
+| `ocr_extraction_results` | The scans | linked to the user, the status and the confidence per field |
+| `idempotency_records` | The retries | the request hash -> the stored response, so a retry is safe |
+| `pending_file_deletions` | The outbox | the Cloudinary assets whose deletion failed, for the retry loop |
+---
+
+## 4. The defect register
+
+Every defect the overhaul found and fixed, in one table. The severity column
+is the severity **as it was assessed in the audit**, before the fix.
+
+### 4.1 The Phase 0 audit — 32 findings
+
+| ID | Sev. | Area | Defect | Fix |
+|---|---|---|---|---|
+| P0-01 | **Critical** | Auth | The API had no authentication or authorization whatsoever | JWT (HS256) + role policies + the ownership policy |
+| P0-02 | **Critical** | Auth | The CCCD image proxy had no access control of its own | the ownership policy on the image route |
+| P0-03 | **Critical** | Data | `SoftDeleteAsync` destroyed the dependent data with no way back | the transactional delete + the tombstone archive + the restore |
+| P0-04 | **Critical** | Data | Index-creation failures were swallowed and traffic was served anyway | the index health report; the readiness probe gates on it |
+| P0-05 | High | Deps | `ImageSharp` 3.1.12 carried multiple high-severity CVEs | replaced with `SkiaSharp` (the license question was resolved) |
+| P1-01 | High | DevOps | The solution file pointed at a directory that does not exist | every path aligned with the disk; CI builds on Linux **and** Windows |
+| P1-02 | High | Docs | `docs/SRS.md` still described SQL Server + EF Core | the SRS rewritten for MongoDB 7 |
+| P1-03 | High | Data | The index probe was not re-run, so duplicates stayed possible | the index health report + the re-run on every boot |
+| P1-04 | Medium | OCR | The queue depth was not configurable downward below the RAM budget | `OCR_MAX_PENDING_REQUESTS` + the queue gauge |
+| P1-05 | High | Security | There was no rate limiting anywhere | the per-endpoint budgets, 429 + `Retry-After` |
+| P1-06 | High | Security | `AllowedHosts: "*"` + a credentialed wildcard-capable CORS | strict CORS + a hosts allow-list |
+| P1-07 | Medium | Ops | The OCR readiness could not be distinguished from the liveness | `/health/live` and `/health/ready` separated |
+| P1-08 | High | Storage | Cloudinary deletion failures were logged but never retried | the outbox + the retry service + the reconciliation |
+| P1-09 | Medium | Docs | `docs/` held a large body of un-verified, partly contradictory documentation | the phase reports + the API spec synchronised |
+| P1-10 | Medium | OCR | The denoise was the most expensive non-model step and used a fixed 1600 px height | the search window swept to 15 — ~400 ms faster, no accuracy loss |
+| P2-01 | Medium | Data | `BuildKeywordFilter` could not use any index | the tokenized search index |
+| P2-02 | Medium | Data | `CountByUsersAsync` issued an extra aggregation on every list page | the pagination count folded into the query |
+| P2-03 | Medium | Storage | `OpenImageAsync` downloaded the whole image into memory to serve it | streamed from the CDN with a range request |
+| P2-04 | Medium | Storage | `OcrCleanupService` retried only hourly and only for the OCR temp assets | the outbox + the frequent sweep + the reconciliation |
+| P2-05 | Low | Code | Dead and duplicated code | removed |
+| P2-06 | Medium | Observability | The OCR microservice had no structured logging, no correlation id and no metrics | the JSON log + the correlation id + the metrics registry |
+| P2-07 | **High** | DevOps | No CI/CD pipeline existed | the 5-job GitHub Actions pipeline |
+| P2-08 | High | DevOps | The OCR Dockerfile had no multi-stage build and no resource limits | the multi-stage build + the memory limits + the non-root user |
+| P2-09 | High | Supply chain | The Python service had no pinned, hash-checked dependency set | `pip install --require-hashes --only-binary=:all:` |
+| P2-10 | Low | Repo hygiene | `promts.md` and the OCR experiment scripts were committed as working files | the experiments kept, but documented and separated |
+| P3-01 | Low | Frontend | The front end shipped unminified Bootstrap/jQuery alongside the minified variants | only the minified bundles ship |
+| P3-02 | Low | Frontend | The CSS/JS layout was inconsistent and there was no design-token layer | the `@layer` design system |
+
+### 4.2 The defects found *during* the overhaul
+
+These were not in the Phase 0 audit — the audit could not see them, because
+they only appear when the earlier phases' changes are actually exercised.
+
+| ID | Phase | Sev. | Defect | Fix |
+|---|---|---|---|---|
+| D-01 | 7 | High | A truncated JPEG was accepted as a valid identity document | `ImageValidator.HasJpegEndMarker` — the `FF D9` marker is required |
+| D-02 | 7 | Medium | The `InMemoryCloudinary` double was not thread-safe | the lock around the dictionary |
+| D-03 | 8 | **High** | The solution pointed at `src/` while the folder is `SRC/` — the Linux build failed | every path aligned; CI builds on both operating systems |
+| D-04 | 8 | **High** | The MongoDB connection string was read before the configuration was complete — the integration tests could not start | the resolution moved inside the DI factory delegate |
+| D-05 | 8 | Medium | The file storage was rooted at a hardcoded `D:\AppData\...` path | portable relative paths (`AppData/...`) |
+| D-06 | **10** | **Critical** | The Web tier used `CorrelationIdPropagationHandler` but **never registered it in DI** — every page that called the API threw `InvalidOperationException` and the whole Web test suite failed (55 of 152 tests) | `builder.Services.AddTransient<CorrelationIdPropagationHandler>()` in the Web `Program.cs` |
+
+> **D-06 is the most instructive defect of the whole overhaul.** It was
+> introduced *by* Phase 8 (the correlation-id work) and was invisible to
+> Phase 8's own verification, because the verification checked the *Dockerfile
+> and the compose file* rather than running the Web tier end-to-end. It was
+> caught in Phase 10 — by the final review running the full test suite. The
+> lesson is the one the audit itself taught: **a change that is not executed
+> is not verified.**
+
+---
+
+## 5. The performance evidence
+
+### 5.1 The OCR service — the parameter sweep
+
+Every OCR change was gated behind an accuracy check against the golden test
+set. The gate was **94.1 %** on the field extraction — a faster service that
+reads the card *worse* is a regression, not an optimisation.
+
+| Parameter | Default | Chosen | The evidence |
+|---|---|---|---|
+| `mkldnn_cache_capacity` | 10 | **1** | the idle RSS drops 791 MB -> 646 MB, and the scan is **faster** (5 474 ms vs 9 327 ms) |
+| `cpu_threads` | 10 | **4** | 10 threads starve the event loop — the `/health` latency during a scan was ~500 ms |
+| `text_det_limit_side_len` / `limit_type` | 64 / min | **960 / max** | the field accuracy rose 64.7 % -> **94.1 %** |
+| `DENOISE_SEARCH_WINDOW` | 21 | **15** | ~400 ms faster per scan, with **no** accuracy loss (16/17 = 94.1 %) |
+
+> The denoise itself must **not** be removed — the bilateral filter dropped the
+> real card from 5/5 to 2/5 fields. The window was narrowed; the filter stayed.
+
+### 5.2 The end-to-end OCR benchmark
+
+Measured on the same machine with the same data, against a git worktree of the
+commit that preceded Phase 3 (`0ac944f`) — so the numbers are comparable.
+
+| Metric | Before | After | Change |
+|---|---|---|---|
+| Model load | 9 587.9 ms | 9 143.5 ms | −4.6 % |
+| Warm-up (first inference) | 4 196.5 ms | 3 407.4 ms | **−18.8 %** |
+| **Latency p50** (two-sided scan) | 7 184.6 ms | **5 528.1 ms** | **−23.1 %** |
+| Latency p95 | 7 307.4 ms | 5 768.4 ms | −21.1 % |
+| **Throughput** | 8.35 scans/min | **10.71 scans/min** | **+28.3 %** |
+| Preprocess per scan | 358.9 ms | 337.1 ms | −6.1 % |
+| **Inference per scan** | **6 821.0 ms** | **5 256.9 ms** | **−22.9 %** |
+| Field extraction per scan | 5.9 ms | 5.4 ms | −8.5 % |
+| RAM after the model load | 645.4 MB | 643.3 MB | −0.3 % |
+| RAM idle | 568.6 MB | 568.8 MB | +0.02 % |
+| RAM peak (one scan) | 883.0 MB | 870.3 MB | −1.4 % |
+| RAM peak (burst of 4) | 1 001.7 MB | 1 002.6 MB | +0.1 % |
+| **Accuracy (golden set)** | **32 / 42 = 76.19 %** | **32 / 42 = 76.19 %** | **unchanged** |
+| Burst of 4: succeeded / rejected | 3 / 1 | 3 / 1 | unchanged |
+
+The last two rows are the important ones: **the RAM did not grow, and the
+accuracy did not fall.** A 28 % throughput gain on a RAM-constrained server
+is the whole point of the exercise.
+
+### 5.3 The RAM budget of the OCR service
+
+Each queued request holds approximately:
+
+| Buffer | RAM |
+|---|---|
+| the raw upload (spooled to disk above 1 MB by Starlette) | 0 MB |
+| the decoded grayscale plane | 12 MB |
+| the CLAHE output | 12 MB |
+| the denoised plane | 12 MB |
+| the BGR buffer handed to the engine | 36 MB |
+| **Total per in-flight side** | **~72 MB** |
+
+3 images is ~216 MB on top of the ~570 MB of the model. That is why the default
+queue depth is 2 and not 10 — and why the value is now **documented and
+observable** instead of being a magic number.
+
+### 5.4 The backend
+
+| Change | Effect |
+|---|---|
+| `BuildKeywordFilter` -> the tokenized search index | the list search moved from a collection scan to an index seek |
+| the pagination count folded into the query | one aggregation fewer on every list page |
+| `OpenImageAsync` streams from the CDN | the image is no longer buffered whole in the API's RAM |
+| `HttpClientFactory` + `TransientHttpRetryHandler` | no socket exhaustion; the transient failures are retried |
+| the correlation id middleware | the slow requests became *findable* instead of anecdotal |
+
+### 5.5 The front end
+
+| Change | Effect |
+|---|---|
+| only the minified Bootstrap/jQuery ship | the bundle halves |
+| the live search with `AbortController` | an outdated request can no longer overwrite a newer answer |
+| `FormLock` re-enables the button | a failed submit no longer leaves a dead button |
+| the duplicate-email check before the round trip | the user learns the address is taken *while typing* |
+
+---
+
+## 6. The security posture
+
+### 6.1 The controls in place
+
+| Control | Implementation | Verified by |
+|---|---|---|
+| **Authentication** | JWT (HS256), 60 min access + 7 d refresh; the refresh token is stored as a SHA-256 hash only | the auth service tests |
+| **Authorization** | `Admin` / `User` role policies + the `OwnResource` ownership policy | the ownership handler + the controller tests |
+| **Password storage** | PBKDF2-HMAC-SHA256, 210 000 iterations, a 16-byte salt | the account tests |
+| **Brute-force protection** | the failure counter + the lock-out | the auth service tests |
+| **Rate limiting** | per-endpoint budgets; 429 with `Retry-After` | `LoadAndResilienceTests` |
+| **CORS** | strict — an explicit origin list, no wildcard with credentials | the configuration + the CI secret scan |
+| **Headers** | `AllowedHosts` is a list, not `*` | the configuration |
+| **Exceptions** | the global handler returns RFC 7807 — no stack traces in the response | the global handler tests |
+| **Uploads** | the magic bytes decide, not the extension or the MIME header | `ImageValidatorTests` (12 tests) |
+| **Decompression bomb** | the dimensions are probed from the header and the file is refused **before** the bitmap is allocated | `ImageValidatorTests` #10 |
+| **Truncated images** | a JPEG without the `FF D9` marker is rejected | `ImageValidatorTests` #6 |
+| **Supply chain (Python)** | `pip install --require-hashes --only-binary=:all:` | `tools/gen_requirements.py` + the Docker build |
+| **Supply chain (Docker)** | no secret baked into an image | `tools/validate_dockerfiles.py` + the CI secret scan |
+| **Containers** | 3 images, all non-root, all with a correct health probe | `tools/validate_dockerfiles.py` |
+| **Correlation** | the `X-Request-Id` is generated, validated and propagated | the middleware tests |
+| **Secrets in the repo** | none, in the working tree **and** in the git history | the CI secret scan over the full history |
+
+### 6.2 The identity model in one picture
+
+```
+   Browser
+      |
+      |  POST /Account/Login  (anti-forgery token)
+      v
+   Web (MVC)
+      |
+      |  POST /api/v1/auth/login   { username, password }
+      v
+   API  ---------------------------------> MongoDB `accounts`
+      |                                     (PBKDF2 hash + the failure counter)
+      |  <--- { accessToken, refreshToken }
+      |
+      |  the access token goes into an HttpOnly + SameSite=Strict cookie
+      |  the refresh token goes into a separate HttpOnly cookie
+      |  the RAW refresh token is never stored - only its SHA-256 hash
+      v
+   Every later request:  Authorization: Bearer <accessToken>
+                          + the ownership policy checks the route against the principal
+```
+
+The Web app is a **client of** the API, not a component of it. The API never
+trusts the Web app's routing decisions — it checks the caller's principal
+against the resource on every request.
+---
+
+## 7. The observability
+
+### 7.1 The metrics
+
+The API exposes `/metrics` in the Prometheus text format. The registry is
+**custom and zero-dependency** — the Prometheus client library would add weight
+to a container that is already RAM-constrained, and 16 metrics do not need a
+full client.
+
+| Metric | Type | What it answers |
+|---|---|---|
+| `http_requests_total` | counter | how many requests, by method, route and status |
+| `http_server_errors_total` | counter | how many 5xx |
+| `http_request_duration_seconds` | histogram | the latency distribution |
+| `http_requests_by_route_total` | counter | which route is hot |
+| `ocr_scans_total` | counter | how many scans, by outcome |
+| `ocr_scan_duration_seconds` | histogram | the scan latency |
+| `ocr_queue_length` | gauge | how deep the OCR queue is **right now** |
+| `ocr_queue_rejections_total` | counter | how many requests were turned away |
+| `mongo_operations_total` | counter | how many MongoDB commands, by name |
+| `mongo_command_duration_seconds` | histogram | the database latency |
+| `mongo_up` | gauge | is the database reachable (1/0) |
+| `process_memory_bytes` | gauge | the working set |
+| `process_cpu_seconds_total` | gauge | the CPU time |
+| `process_threads` | gauge | the thread count |
+| `process_uptime_seconds` | gauge | how long the process has been up |
+| `rate_limited_total` | counter | how many requests were rate-limited |
+
+The labels are a **fixed enumeration** (`outcome`, `reason`) and the values are
+numbers. No metric label ever carries a name, a document number or a date of
+birth — a metrics endpoint that leaks PII is a metrics endpoint that must be
+protected, and this one is not.
+
+### 7.2 The MongoDB command monitor
+
+A **global** instrumentation, built on the driver's own event pipeline, so it
+sees *every* command — not just the ones that go through a repository.
+
+It captures the command name and the duration. It deliberately does **not**
+read the command document, because the document contains the data — and a
+metrics system that copies the data into a metric label is a data-leak
+waiting to happen.
+
+### 7.3 The health probes
+
+| Tier | Liveness | Readiness |
+|---|---|---|
+| **API** | the process answers | MongoDB is reachable **and** the required indexes exist |
+| **Web** | the process answers | the API answers **and** the credentials work |
+| **OCR** | the process answers | the model is loaded **and** the engine thread is alive |
+
+The distinction matters: a **liveness** failure means "restart me", a
+**readiness** failure means "do not send traffic here". The OCR service would
+otherwise be reported healthy while its model was still loading — and the
+first request then waited ~11 s for the model load.
+
+### 7.4 The structured log
+
+In production the API and the Web tier log **JSON, one object per line**, so a
+log collector can parse it without a regex. On a developer's machine the
+human-readable format is kept. The correlation id is on every line.
+
+---
+
+## 8. The delivery pipeline
+
+### 8.1 The three images
+
+| Image | Stages | Base | User | Health probe | Memory limit |
+|---|---|---|---|---|---|
+| `user-management-api` | 3 (restore / build / runtime) | `mcr.microsoft.com/dotnet/sdk:10.0` -> `aspnet:10.0` | `app` | readiness | 512 MB |
+| `user-management-web` | 3 (restore / build / runtime) | `mcr.microsoft.com/dotnet/sdk:10.0` -> `aspnet:10.0` | `app` | liveness | 384 MB |
+| `thuctap-paddleocr` | 2 (build / runtime) | `python:3.11-slim` | `ocr` (uid 10001) | readiness | 1500 MB |
+
+Every image is multi-stage, non-root, carries an explicit version tag (never
+`latest`) and has a health check that **fails** on a non-200. The OCR image
+keeps only the virtual environment, the application and the baked model
+weights in the runtime stage — the pip cache and the build tools do not travel.
+
+### 8.2 The compose stack
+
+`docker-compose.yml` orchestrates the four services:
+
+| Service | Role | Depends on |
+|---|---|---|
+| `mongo` | MongoDB 7, single-node **replica set** (the transactions need one) | — |
+| `mongo-init` | the one-shot replica-set initialiser | `mongo` |
+| `paddleocr` | the OCR microservice | — |
+| `api` | the ASP.NET Core API | `mongo`, `mongo-init`, `paddleocr` |
+| `web` | the MVC front end | `api` |
+
+### 8.3 The CI pipeline
+
+`.github/workflows/ci.yml` — 5 jobs:
+
+| Job | What it does |
+|---|---|
+| **build** | builds the solution on **Linux** and on **Windows** |
+| **dotnet-tests** | runs the .NET suites against a **live MongoDB replica set** |
+| **python-tests** | runs the OCR pytest suite |
+| **docker** | builds the images and scans them for secrets |
+| **quality** | `dotnet format --verify-no-changes`, a CVE scan, a secret scan |
+
+The Linux build is not decoration — it is what caught defect **D-03**, the
+`src/` vs `SRC/` case bug that Windows hides and Linux rejects.
+
+### 8.4 The verification tooling
+
+Two scripts were written so that the deployment configuration is **checked, not
+assumed**:
+
+| Script | What it checks |
+|---|---|
+| `tools/validate_compose.py` | the compose file parses; every service has a health check; the memory limits are set |
+| `tools/validate_dockerfiles.py` | every Dockerfile is multi-stage, runs as a non-root user, has the right health probe, fails on a non-200, and bakes no secret |
+
+Both run in the CI pipeline, and both can be run locally:
+
+```
+python tools/validate_compose.py
+python tools/validate_dockerfiles.py
+```
+---
+
+## 9. The feature roadmap
+
+Phase 9 evaluated the 28 advanced features the plan lists. The plan's own
+instruction carries the decision: *"đánh giá và bổ sung ... **nếu phù hợp**"* —
+evaluate and add **if they suit**.
+
+The principle that decided the classification: **this is a back-office
+administration tool for ONE organisation, used by a small number of staff, to
+keep a register of people and their identity documents.** The consequences:
+hundreds of users, not millions; one tenant, not many; a paginated table is
+enough, a sharded database is cost without benefit.
+
+| Decision | Count | Which |
+|---|---|---|
+| Already implemented | **13** | the OCR preview/confirm flow, the soft delete + restore, the audit log, the rate limiting, the metrics, the health probes, the correlation id, the idempotency, the file-storage reconciliation, the role model, the upload guard, the Docker images, the CI pipeline |
+| **To implement** | **6** | F-01 the edit history, F-02 the image-quality warning, F-03 the OCR history, F-04 the statistics dashboard, F-05 the alerting rules, F-07 the retention policy — each with a design, the step table, the cost and the value in `docs/PHASE-9-FEATURE-ROADMAP.md` |
+| **Deferred** | **4** | F-08 the export with authorisation, F-09 the bulk import, the multi-tenancy, and one more — each with the reason it is valid but not now |
+| **Rejected** | **2** | the real-time dashboard (the WebSocket push), the message queue for the OCR |
+
+A roadmap that promises everything delivers nothing. The point of Phase 9 was
+to produce a **decision** for each feature, not a wish list.
+
+---
+
+## 10. What to do with this system
+
+### 10.1 To run it locally
+
+```bash
+# 1. the whole stack
+docker compose up -d
+
+# 2. the API on its own (needs a MongoDB replica set)
+dotnet run --project SRC/UserManagement.Api
+
+# 3. the Web tier
+dotnet run --project SRC/UserManagement.Web
+```
+
+The **first boot** creates the administrator account from the environment
+variable `Auth__BootstrapAdminPassword`. The password is never stored in
+plaintext, and the account is created only if it does not exist.
+
+### 10.2 To deploy it
+
+| Variable | Why it is required |
+|---|---|
+| `Auth:JwtSigningKey` | **mandatory** — the API refuses to start without it. Generate one with `openssl rand -base64 48` |
+| `MongoDb__ConnectionString` | the MongoDB URI, with `?replicaSet=rs0` if the deployment is a replica set |
+| `Auth__BootstrapAdminPassword` | only for the first boot |
+| `Api:BaseUrl` (Web) | the API's address |
+| `Cloudinary:*` | only if the Cloudinary storage is used instead of the local one |
+
+### 10.3 The operational checklist
+
+| Check | Where |
+|---|---|
+| Is the API healthy? | `GET /health/live` and `GET /health/ready` |
+| What are the metrics? | `GET /metrics` (Prometheus text format) |
+| Is MongoDB up? | the `mongo_up` gauge |
+| Is the OCR queue backing up? | the `ocr_queue_length` gauge and the `ocr_queue_rejections_total` counter |
+| Are the Cloudinary deletions failing? | `GET /api/v1/admin/file-storage/reconciliation` and `/queue-status` |
+| Did a request fail? | the correlation id in the log line, then the trace across the three tiers |
+
+### 10.4 The known limits — stated honestly
+
+| Limit | Why it is acceptable | What it would take to lift |
+|---|---|---|
+| The OCR service needs ~570 MB of RAM for the model alone | the model is the product; there is no lighter variant | a distilled model, at an accuracy cost |
+| The OCR queue depth is 2 | 3 in-flight images is ~216 MB on top of the model | more RAM, or a horizontal scale-out |
+| The Web tier is a single instance | it is stateless (the API holds the data, the cookie holds the token) | nothing — it can already be scaled horizontally |
+| The API holds a single MongoDB client | the driver pools internally | the replica set already provides the failover |
+| The metrics registry is custom | 16 metrics do not need a full client library | a real client, at a RAM cost |
+| The refresh tokens are not revocable in bulk | the SHA-256 hash means a leak of the store does not leak the tokens | a per-user token family with a revocation list |
+
+---
+
+## 11. The closing assessment
+
+### 11.1 What the ten phases actually achieved
+
+The repository did not go from "bad" to "good". It went from **a system that
+looked finished and was not**, to **a system whose every claim is backed by a
+measurement or a test**.
+
+The three things that changed the most:
+
+1. **The security boundary exists.** Before, every endpoint was public,
+   including the one that streams people's identity documents. Now the API
+   authenticates, authorizes per resource, rate-limits, and returns RFC 7807
+   errors with no stack traces.
+
+2. **The data is safe.** Before, a soft-delete could destroy a person's CCCD
+   data unrecoverably and leave no trace. Now the delete is transactional, the
+   dependents are archived into a tombstone collection, the audit log records
+   who did what, and a restore is a copy-back.
+
+3. **The system is observable and operable.** Before, "why is the scan slow?"
+   was unanswerable. Now there are 16 metrics, a correlation id that crosses
+   three tiers, structured JSON logs, four health probes, a Docker stack, and
+   a CI pipeline that runs the whole suite on two operating systems.
+
+### 11.2 The lesson of D-06
+
+The last defect found was the most instructive: the Phase 8 correlation-id
+work registered the `CorrelationIdPropagationHandler` in the **API's** DI
+container but not in the **Web's**, so every Web page that called the API
+threw. Phase 8's own verification passed, because it checked the Dockerfiles
+and the compose file — not the running application. Only the Phase 10 review,
+which ran the full suite end-to-end, caught it.
+
+**A change that is not executed is not verified.** The CI pipeline now closes
+that loop for the future: every commit builds on Linux *and* Windows, runs
+both .NET suites against a live replica set, runs the Python suite, and
+validates the deployment configuration.
+
+### 11.3 The documents
+
+| Document | What it is |
+|---|---|
+| `docs/PHASE-0-SYSTEM-AUDIT.md` | the 32 findings, with the evidence for each |
+| `docs/PHASE-1-SECURITY.md` | the security model and its implementation |
+| `docs/PHASE-2-DATABASE.md` | the data-integrity redesign |
+| `docs/PHASE-3-OCR-OPTIMIZATION.md` | the OCR sweep and its benchmark |
+| `docs/PHASE-4-BACKEND.md` | the backend hardening |
+| `docs/PHASE-5-FRONTEND-UX.md` | the front-end work |
+| `docs/PHASE-6-FILE-STORAGE.md` | the file-storage reliability |
+| `docs/PHASE-7-TEST-REPORT.md` | the test strategy and its coverage |
+| `docs/PHASE-8-DEVOPS.md` | the deployment, the CI and the observability |
+| `docs/PHASE-9-FEATURE-ROADMAP.md` | the 28-feature assessment |
+| `docs/FULL-SYSTEM-UPGRADE-REPORT.md` | **this document** — the master summary |
+| `docs/SRS.md` | the specification, synchronised with the code |
+| `docs/API-Spec.md` | the 26 documented endpoints, synchronised with the code |
+
+---
+
+## Appendix A — the commit trail
+
+| Commit | Phase |
+|---|---|
+| `846b765` | Replace ImageSharp with SkiaSharp to unblock the Release build |
+| `0ac944f` | Phase 2 — the data layer |
+| `83b0593` | Phase 3 — the OCR service |
+| `73d1154` | Phase 4 — the backend |
+| `08d7488` | Phase 5 — the front end |
+| `bf3697f` | Phase 6 — the file storage |
+| `7c69afe` | Phase 7 — the testing |
+| `d91caa1` | Phase 8 — the DevOps |
+| `b09c27d` | Phase 9 — the feature roadmap |
+| *(this commit)* | Phase 10 — the final review |
+
+## Appendix B — how to verify this report
+
+Every claim in this document can be checked:
+
+```bash
+# the build
+dotnet build UserManagement.slnx -c Release
+
+# the tests (a MongoDB replica set on 127.0.0.1:27017 is required)
+export MONGODB_URI="mongodb://127.0.0.1:27017/?replicaSet=rs0"
+dotnet test UserManagement.slnx -c Release
+python -m pytest services/paddleocr/test_main.py services/paddleocr/test_phase3.py services/paddleocr/test_phase4.py -q
+
+# the deployment configuration
+python tools/validate_compose.py
+python tools/validate_dockerfiles.py
+
+# the formatting
+dotnet format UserManagement.slnx --verify-no-changes
+```

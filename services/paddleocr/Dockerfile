@@ -8,7 +8,9 @@
 #   - the model weights are baked into the image, so a container restart does
 #     NOT download them again (see the note on `PADDLE_PDX_MODEL_SOURCE`),
 #   - the thread counts are capped, so the service does not oversubscribe the
-#     CPU of a small server.
+#     CPU of a small server,
+#   - the build is MULTI-STAGE (audit finding P2-08): the pip cache and the
+#     build tools of the first stage do not travel to the runtime.
 #
 # Build:
 #   docker build -t thuctap-paddleocr services/paddleocr
@@ -16,7 +18,90 @@
 # Run (single worker! One engine costs ~400 MB of RAM - see the report):
 #   docker run -p 8100:8100 --cpus=4 --memory=1g thuctap-paddleocr
 
-FROM python:3.11-slim
+# ===========================================================================
+# Stage 1 - the dependencies and the model weights.
+# ===========================================================================
+FROM python:3.11-slim AS build
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    # The model weights are baked into the image (see below), so the service
+    # never reaches out to the network at runtime.
+    PADDLE_PDX_MODEL_SOURCE=bos \
+    PADDLE_PDX_CACHE_HOME=/app/.paddlex
+
+WORKDIR /app
+
+# OpenCV needs libGL/libglib; PaddlePaddle needs libgomp (OpenMP).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# The packages go into a virtual environment, which the runtime stage copies
+# whole. The runtime therefore keeps the exact same packages and needs
+# neither pip nor the build cache.
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY requirements.txt ./
+
+# ---------------------------------------------------------------------------
+# The install is HASH-CHECKED (audit finding P2-09).
+#
+# --require-hashes makes pip verify the SHA-256 of every distribution file
+# against the list in requirements.txt. A package whose hash does not match
+# is REJECTED and the build fails.
+#
+# This is the second half of the supply-chain protection: the pin says "this
+# version", and the hash says "this exact file, the one that was reviewed".
+#
+# --only-binary=:all: refuses to build a package from its source. The
+# containers only ever run a wheel, and a source build would need a compiler
+# and a toolchain in the image.
+# ---------------------------------------------------------------------------
+RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
+
+COPY app ./app
+
+# ---------------------------------------------------------------------------
+# Bake the model weights into the image.
+#
+# Without this the container downloads ~30 MB of weights on EVERY start, which
+# delays the first request and needs an outbound connection. Downloading them
+# during the build makes the startup deterministic and offline-capable.
+#
+# The models are stored in the cache directory of PaddleX, so the service can
+# find them without any download at runtime.
+# ---------------------------------------------------------------------------
+RUN python - <<'PY'
+import os
+from paddleocr import PaddleOCR
+
+# The exact models the service uses (see `_create_engine` in app/main.py):
+#   - the orientation classifier (rotates a sideways card upright)
+#   - the server text detector (the accuracy of the mobile detector is not
+#     enough on a real photo - see the report)
+#   - the Vietnamese recognizer
+PaddleOCR(
+    lang="vi",
+    use_doc_orientation_classify=True,
+    use_doc_unwarping=False,
+    use_textline_orientation=False,
+    text_det_limit_side_len=960,
+    text_det_limit_type="max",
+)
+print("the model weights are baked into the image")
+PY
+
+# ===========================================================================
+# Stage 2 - the runtime.
+#
+# Only the virtual environment, the application and the model weights travel
+# here. The pip cache, the build tools and the intermediate layers do not.
+# ===========================================================================
+FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -55,64 +140,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# OpenCV needs libGL/libglib; PaddlePaddle needs libgomp (OpenMP).
+# The runtime needs the SAME shared libraries as the build stage - OpenCV
+# needs libGL/libglib, PaddlePaddle needs libgomp (OpenMP). They are the
+# only apt packages, and they are the reason the image is not "distroless".
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt ./
+# The virtual environment, the application and the baked model weights.
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /app/app ./app
+COPY --from=build /app/.paddlex ./.paddlex
 
-# ---------------------------------------------------------------------------
-# The install is HASH-CHECKED (audit finding P2-09).
-#
-# --require-hashes makes pip verify the SHA-256 of every distribution file
-# against the list in requirements.txt. A package whose hash does not match is
-# REJECTED and the build fails.
-#
-# This is the second half of the supply-chain protection: the pin says "this
-# version", and the hash says "this exact file, the one that was reviewed".
-#
-# --only-binary=:all: refuses to build a package from its source. The
-# containers only ever run a wheel, and a source build would need a compiler
-# and a toolchain in the image.
-# ---------------------------------------------------------------------------
-RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
-
-COPY app ./app
-
-# ---------------------------------------------------------------------------
-# Bake the model weights into the image.
-#
-# Without this the container downloads ~30 MB of weights on EVERY start, which
-# delays the first request and needs an outbound connection. Downloading them
-# during the build makes the startup deterministic and offline-capable.
-#
-# The models are stored in the cache directory of PaddleX, so the service can
-# find them without any download at runtime.
-# ---------------------------------------------------------------------------
-ENV PADDLE_PDX_MODEL_SOURCE=bos \
-    PADDLE_PDX_CACHE_HOME=/app/.paddlex
-RUN python - <<'PY'
-import os
-from paddleocr import PaddleOCR
-
-# The exact models the service uses (see `_create_engine` in app/main.py):
-#   - the orientation classifier (rotates a sideways card upright)
-#   - the server text detector (the accuracy of the mobile detector is not
-#     enough on a real photo - see the report)
-#   - the Vietnamese recognizer
-PaddleOCR(
-    lang="vi",
-    use_doc_orientation_classify=True,
-    use_doc_unwarping=False,
-    use_textline_orientation=False,
-    text_det_limit_side_len=960,
-    text_det_limit_type="max",
-)
-print("the model weights are baked into the image")
-PY
-
-EXPOSE 8100
+ENV PATH="/opt/venv/bin:$PATH"
 
 # ---------------------------------------------------------------------------
 # The container runs as a NON-ROOT user (audit finding P2-08).
@@ -129,6 +169,8 @@ RUN groupadd --gid 10001 ocr \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin ocr \
     && chown -R ocr:ocr /app
 USER ocr
+
+EXPOSE 8100
 
 # The health check asks the READINESS probe: it answers 503 until the model is
 # loaded and the engine thread is alive, so the container is only reported as

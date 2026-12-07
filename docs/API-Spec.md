@@ -82,6 +82,26 @@ Quy ước:
 
 ## 2. Danh sách endpoint
 
+> **LƯU Ý (Phase 10) — đồng bộ với source code.** Bảng dưới đây đã được cập
+> nhật để khớp với các controller thực tế. Tất cả các endpoint đều có tiền tố
+> `/api/v1`. Phần xác thực (nhóm A) và phần giám sát (nhóm D) được thêm vào ở
+> các phase sau: Phase 1 (auth), Phase 2 (restore), Phase 8 (health/metrics).
+
+### A. Xác thực và phân quyền (Phase 1)
+
+| # | Method | Endpoint | Chức năng | Quyền |
+|---|---|---|---|---|
+| A-1 | POST | `/auth/login` | Đăng nhập, trả access + refresh token | Anonymous |
+| A-2 | POST | `/auth/refresh` | Đổi refresh token lấy access token mới | Anonymous |
+| A-3 | POST | `/auth/logout` | Thu hồi refresh token | Authenticated |
+| A-4 | GET | `/auth/me` | Thông tin người dùng hiện tại | Authenticated |
+| A-5 | GET | `/auth/accounts` | Danh sách tài khoản quản trị | Admin |
+| A-6 | POST | `/auth/accounts` | Tạo tài khoản quản trị | Admin |
+| A-7 | PUT | `/auth/accounts/{id}` | Cập nhật tài khoản quản trị | Admin |
+| A-8 | DELETE | `/auth/accounts/{id}` | Xoá tài khoản quản trị | Admin |
+
+### B. Nghiệp vụ User
+
 | # | Method | Endpoint | Chức năng |
 |---|---|---|---|
 | 1 | GET | `/users` | Danh sách, tìm kiếm, phân trang |
@@ -89,6 +109,13 @@ Quy ước:
 | 3 | POST | `/users` | Tạo User |
 | 4 | PUT | `/users/{id}` | Cập nhật User |
 | 5 | DELETE | `/users/{id}` | Xóa mềm User và xóa giấy tờ |
+| 16 | GET | `/users/deleted` | Danh sách User đã xoá mềm (Phase 2) |
+| 17 | POST | `/users/{id}/restore` | Khôi phục User đã xoá mềm (Phase 2) |
+
+### C. Giấy tờ tùy thân và OCR
+
+| # | Method | Endpoint | Chức năng |
+|---|---|---|---|
 | 6 | GET | `/users/{userId}/identity-documents` | Danh sách giấy tờ |
 | 7 | POST | `/users/{userId}/identity-documents` | Thêm giấy tờ và upload ảnh |
 | 8 | PUT | `/users/{userId}/identity-documents/{documentId}` | Sửa giấy tờ/thay ảnh |
@@ -101,8 +128,19 @@ Quy ước:
 | 14 | GET | `/admin/file-storage/reconciliation` | Báo cáo đối soát file mồ côi (chỉ Admin) — Phase 6 |
 | 15 | GET | `/admin/file-storage/queue-status` | Trạng thái hàng đợi xóa file (chỉ Admin) — Phase 6 |
 
+### D. Giám sát (Phase 8) — KHÔNG cần token
+
+| # | Method | Endpoint | Chức năng |
+|---|---|---|---|
+| H-1 | GET | `/health/live` | Liveness — tiến trình còn sống, không phụ thuộc MongoDB |
+| H-2 | GET | `/health/ready` | Readiness — 503 nếu MongoDB không reachable hoặc thiếu index bắt buộc |
+| H-3 | GET | `/metrics` | 15 metric theo định dạng Prometheus (request, OCR, MongoDB, RAM, CPU) |
+| H-4 | GET | `/api/v1/health` | Endpoint health cũ (giữ lại cho monitoring hiện có) |
+
 > API-12, API-12b, API-13 được đặc tả chi tiết trong `docs/OCR-Cloudinary-Spec.md` §5.
 > API-14, API-15 được đặc tả chi tiết trong `docs/PHASE-6-FILE-STORAGE.md` §3.3.
+> Nhóm A được đặc tả chi tiết trong `docs/PHASE-1-SECURITY.md` §4.
+> Nhóm D được đặc tả chi tiết trong `docs/PHASE-8-DEVOPS.md` §6.8.
 
 ## 3. Chi tiết endpoint
 

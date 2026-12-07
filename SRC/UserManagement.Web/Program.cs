@@ -94,6 +94,16 @@ var apiBaseUrl = builder.Configuration["Api:BaseUrl"]
     ?? throw new InvalidOperationException("Api:BaseUrl must be configured.");
 var apiTimeoutSeconds = builder.Configuration.GetValue<int?>("Api:TimeoutSeconds") ?? 30;
 
+// The correlation id of the current request is forwarded, so the trace of the
+// Web call and the trace of the API call can be joined afterwards.
+//
+// The handler itself has to be registered as a TRANSIENT service: the
+// `AddHttpMessageHandler<T>` overload resolves it from the DI container, and
+// a handler that is only used as a type argument is never registered by
+// itself. Without this registration the first call to the API fails with
+// "No service for type 'CorrelationIdPropagationHandler' has been registered".
+builder.Services.AddTransient<CorrelationIdPropagationHandler>();
+
 builder.Services.AddHttpClient<IApiClient, ApiClient>(client =>
 {
     client.BaseAddress = new Uri(apiBaseUrl);
@@ -102,8 +112,6 @@ builder.Services.AddHttpClient<IApiClient, ApiClient>(client =>
     client.DefaultRequestHeaders.Accept.Add(
         new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
 })
-// The correlation id of the current request is forwarded, so the trace of the
-// Web call and the trace of the API call can be joined afterwards.
 .AddHttpMessageHandler<CorrelationIdPropagationHandler>();
 
 builder.Services.AddScoped<IUsersApiClient, UsersApiClient>();
