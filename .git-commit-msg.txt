@@ -1,0 +1,43 @@
+Phase 9: Feature roadmap
+
+The plan asks to "evaluate and add the following features if they suit the
+current business". Two words carry the instruction: evaluate, and IF they
+suit. So this phase is an assessment, and the deliverable is a decision for
+each of the 28 features the plan lists.
+
+Decisions
+- 13 already implemented (in an earlier phase)
+- 9 to implement (designed, with the steps, the cost and the value)
+- 4 deferred (valid, but not now, with the reason and the trigger)
+- 2 rejected (does not suit the business)
+
+The 9 features
+- F-01 The edit history of a user (field-level diff, in the same transaction)
+- F-02 The quality warning of an image (sharpness, brightness, contrast,
+  coverage - computed in the OCR service, advisory, never blocking)
+- F-03 The OCR processing history (the data exists; it is a query, an endpoint
+  and a view)
+- F-04 The statistics dashboard (business figures, separate from the
+  operational metrics of Phase 8; no chart library)
+- F-05 The alerting rules (7 Prometheus rules; the OCR one requires traffic,
+  so it does not page at 3 a.m. for an idle system)
+- F-07 The retention policy (the legal one: the image is deleted, the
+  metadata is kept; a dry-run mode; the purge reuses the durable retry of
+  Phase 6)
+
+The sequencing
+F-07 comes first and it is not close: it is the only item that addresses a
+legal obligation the system does not currently meet. Every other item is an
+improvement; this one is a correction.
+
+Rejected
+- The real-time dashboard with WebSocket updates: a few reads a day do not
+  need a socket, and a stale socket is worse than a page refresh.
+- The message queue for the OCR: the OCR service is already a queue, with a
+  depth limit, a timeout and a backpressure. A broker would replace a working,
+  observable mechanism with a distributed one that needs its own failover.
+
+Nothing was implemented in this phase: the evaluation is the deliverable, and
+the implementation of the nine features is the work of the next iterations.
+
+Output: docs/PHASE-9-FEATURE-ROADMAP.md
