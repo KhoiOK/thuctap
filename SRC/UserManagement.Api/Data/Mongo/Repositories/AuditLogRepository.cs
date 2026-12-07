@@ -49,6 +49,24 @@ public interface IAuditLogRepository
         Guid actorId,
         int limit = 100,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes the audit entries that are older than the given instant (F-07).
+    ///
+    /// <para>
+    /// The trail is kept for years - it is the evidence of what the system did - but
+    /// "for years" is not "for ever". The retention period is configurable, and the
+    /// entries that outlived it are removed.
+    /// </para>
+    /// </summary>
+    /// <returns>The number of entries that were removed.</returns>
+    Task<long> PurgeOlderThanAsync(DateTime olderThanUtc, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Counts the audit entries that are older than the given instant (F-07).
+    /// It is what the dry-run reports.
+    /// </summary>
+    Task<long> CountOlderThanAsync(DateTime olderThanUtc, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -162,6 +180,24 @@ public sealed class AuditLogRepository : IAuditLogRepository
             .Sort(Builders<AuditLogDocument>.Sort.Descending(a => a.OccurredAt))
             .Limit(limit)
             .ToListAsync(cancellationToken);
+    }
+
+    public async Task<long> PurgeOlderThanAsync(DateTime olderThanUtc, CancellationToken cancellationToken = default)
+    {
+        var filter = Builders<AuditLogDocument>.Filter.Lt(
+            a => a.OccurredAt, MongoMappings.ToUtc(olderThanUtc));
+
+        var result = await _auditLogs.DeleteManyAsync(filter, cancellationToken);
+
+        return result.DeletedCount;
+    }
+
+    public async Task<long> CountOlderThanAsync(DateTime olderThanUtc, CancellationToken cancellationToken = default)
+    {
+        var filter = Builders<AuditLogDocument>.Filter.Lt(
+            a => a.OccurredAt, MongoMappings.ToUtc(olderThanUtc));
+
+        return await _auditLogs.CountDocumentsAsync(filter, cancellationToken: cancellationToken);
     }
 
     private static AuditLogDocument ToDocument(AuditLogEntry entry) => new()

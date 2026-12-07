@@ -62,13 +62,14 @@ internal sealed class TestCloudinaryStorage : ICloudinaryStorage
 
         foreach (var publicId in publicIds.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct())
         {
+            // The real Cloudinary answers 200 "not found" when the asset is already
+            // gone, so deleting a missing asset is a SUCCESS - a no-op. The double
+            // has to behave the same way, otherwise a retry of an already-deleted
+            // asset would look like a permanent failure and the obligation would
+            // never be discharged.
             if (_assets.Remove(publicId))
             {
                 _deleted.Add(publicId);
-            }
-            else
-            {
-                failed.Add(publicId);
             }
         }
 

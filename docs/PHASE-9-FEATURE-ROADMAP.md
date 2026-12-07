@@ -273,7 +273,7 @@ mostly a query, an endpoint and a view.
 between "the OCR sometimes fails" and "the OCR failed 3 times for this user
 on Tuesday because the phone was blurry".
 
-### 4.4 F-07 — The retention policy of the identity documents 🆕
+### 4.4 F-07 — The retention policy of the identity documents ✅
 
 **The gap.** This is the most important item of the whole roadmap, and it is
 the one the plan lists last in its section.
@@ -294,7 +294,6 @@ only cleans the **temporary** OCR assets.
 | `DataRetention:UserChangeDays` | `2555` | how long the edit history is kept (F-01) |
 | `DataRetention:PurgeIntervalHours` | `24` | how often the purge runs |
 | `DataRetention:PurgeEnabled` | `true` | the switch |
-
 **The purge.** A hosted service, next to the existing `OcrCleanupService`:
 
 1. find the users whose images are older than the period;
@@ -304,6 +303,10 @@ only cleans the **temporary** OCR assets.
 3. clear the `publicId` of the document, keeping the **metadata** (the type,
    the number, the expiry — the business data);
 4. write an audit entry.
+
+The trail itself has its own period (`AuditLogDays`), and it is purged LAST —
+after its own entries were written — so that the purge never erases the very
+record of what it did.
 
 **The crucial decision: the image is deleted, the metadata is kept.** The
 organisation needs the *record* of the document long after it needs the *image*
@@ -320,6 +323,71 @@ exist already; what is new is the query, the configuration and the service.
 **The value.** It turns a legal obligation from an assumption into a
 mechanism. It is also, arguably, the single most valuable item on this
 roadmap: it is the one that would otherwise become a **P0 incident**.
+
+#### 4.4.1 The implementation ✅
+
+**Status: implemented.** The files:
+
+| File | Role |
+|---|---|
+| `SRC/UserManagement.Api/Data/Retention/DataRetentionOptions.cs` | The configuration of the policy |
+| `SRC/UserManagement.Api/Data/Retention/RetentionService.cs` | The purge itself |
+| `SRC/UserManagement.Api/Data/Retention/RetentionPurgeService.cs` | The background job |
+| `SRC/UserManagement.Api/Controllers/RetentionAdminController.cs` | The preview and the manual run |
+| `SRC/UserManagement.Api/Data/Mongo/Repositories/IdentityDocumentRepository.cs` | The query and the clearing of the references |
+
+**The configuration** (`DataRetention` section of `appsettings.json`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `IdentityDocumentImageDays` | `2555` | how long the image of a card is kept |
+| `AuditLogDays` | `2555` | how long the audit trail is kept |
+| `PurgeIntervalHours` | `24` | how often the purge runs |
+| `PurgeEnabled` | `true` | the switch |
+| `BatchSize` | `200` | how many documents are handled per run |
+
+**The purge, step by step.**
+
+1. find the documents whose image is older than the period (the age is
+   measured from `CreatedAt`, so an administrative correction cannot reset
+   the retention clock), and whose owner is NOT soft-deleted;
+2. delete the Cloudinary asset through `IFileDeletionService` — the durable
+   queue of Phase 6 makes the obligation survive an outage;
+3. clear the image references of the document, keeping the metadata;
+4. write an audit entry.
+
+**The audit trail has its own period, and it is purged LAST.** The trail is
+the evidence of what the system did, and it is kept for years — but not for
+ever. It is purged after its own entries were written, so the purge never
+erases the very record of what it did. The two policies are independent: a
+deployment with no obligation to erase the images may still prune the trail,
+and vice versa.
+
+**The order is the safety property.** The asset is deleted FIRST, and the
+references are cleared only when the deletion SUCCEEDED. The other order
+would leave an image on the CDN that no record points at any more — the
+exact orphan that Phase 6 exists to eliminate.
+
+**The endpoints.**
+
+```
+GET  /api/v1/admin/retention/preview        → the policy + the backlog
+POST /api/v1/admin/retention/purge?dryRun=  → the purge (dry-run by default on preview)
+```
+
+**The tests** — `tests/UserManagement.Api.Tests/Retention/`:
+`RetentionServiceTests` (15) and `RetentionAdminControllerTests` (6). They
+assert the properties that matter: the image is deleted, the metadata is
+kept, a document that is not old enough is left alone, a FAILED deletion
+does not clear the references, the dry-run deletes nothing, the two policies
+are independent, and the audit entry carries no personal data.
+
+**One defect found and fixed along the way.** The in-memory Cloudinary
+doubles of the test suites reported the deletion of an **already missing**
+asset as a FAILURE, while the real Cloudinary answers `200 "not found"` — a
+no-op success. The deviation was harmless for the old code paths, but it
+would have made the purge refuse to clear the references of a document whose
+image was deleted by another path. The doubles now behave like the real API.
 
 ---
 
@@ -580,7 +648,7 @@ The nine features are not independent, and the order is driven by the
 
 | # | Feature | Depends on | Cost | Value | When |
 |---|---|---|---|---|---|
-| 1 | **F-07** The retention policy | the Cloudinary deletion + the retry (done) | 2 d | **The legal one** | **First** |
+| 1 | **F-07** The retention policy | the Cloudinary deletion + the retry (done) | 2 d | **The legal one** | **First** ✅ |
 | 2 | **F-04** The statistics dashboard | the OCR history (F-03) for the OCR figures | 1.5 d | High | Second |
 | 3 | **F-03** The OCR history | F-02 for the quality level (optional) | 0.5 d | High | Second |
 | 4 | **F-05** The alerting rules | the metrics (done) | 1 d | High | Third |
@@ -628,21 +696,21 @@ with no benefit, and it enlarges the surface that has to be kept secure.
 | F-03 | The OCR processing history | B | 🆕 to implement | 0.5 d |
 | F-04 | The statistics dashboard | C | 🆕 to implement | 1.5 d |
 | F-05 | The alerting rules | D | 🆕 to implement | 1 d |
-| F-07 | The retention policy | B | 🆕 to implement | 2 d |
+| F-07 | The retention policy | B | ✅ **done** | 2 d |
 | F-08 | The export with authorisation | A | ⏸️ deferred | 1.5 d |
 | F-09 | The bulk import | A | ⏸️ deferred | 3 d |
 | — | Multi-tenancy | — | ⏸️ out of scope | — |
 | — | The real-time dashboard | — | ❌ rejected | — |
 | — | The message queue for the OCR | — | ❌ rejected | — |
 
-**13 features of the plan are already implemented** (the duplicates, the
+**14 features of the plan are already implemented** (the duplicates, the
 restore, the audit trail, the upload guard, the front/back detection, the OCR
 acceptance, the pagination, the sorting, the duplicate checks, the
 configuration of the limits, the retry of the background tasks, the tracking of
-the orphaned files, the counters of the OCR).
+the orphaned files, the counters of the OCR, and the **retention policy**).
 
-**The total of the nine features to implement: ~10.5 days of work**, of which
-the **retention policy** (the legal one) is 2.
+**The total of the eight features still to implement: ~8.5 days of work** — the
+**retention policy** (the legal one) is done, and it was 2 of the 10.5.
 
 ---
 

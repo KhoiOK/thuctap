@@ -527,13 +527,47 @@ enough, a sharded database is cost without benefit.
 
 | Decision | Count | Which |
 |---|---|---|
-| Already implemented | **13** | the OCR preview/confirm flow, the soft delete + restore, the audit log, the rate limiting, the metrics, the health probes, the correlation id, the idempotency, the file-storage reconciliation, the role model, the upload guard, the Docker images, the CI pipeline |
-| **To implement** | **6** | F-01 the edit history, F-02 the image-quality warning, F-03 the OCR history, F-04 the statistics dashboard, F-05 the alerting rules, F-07 the retention policy — each with a design, the step table, the cost and the value in `docs/PHASE-9-FEATURE-ROADMAP.md` |
+| Already implemented | **14** | the OCR preview/confirm flow, the soft delete + restore, the audit log, the rate limiting, the metrics, the health probes, the correlation id, the idempotency, the file-storage reconciliation, the role model, the upload guard, the Docker images, the CI pipeline, and the **retention policy** (F-07) |
+| **To implement** | **5** | F-01 the edit history, F-02 the image-quality warning, F-03 the OCR history, F-04 the statistics dashboard, F-05 the alerting rules — each with a design, the step table, the cost and the value in `docs/PHASE-9-FEATURE-ROADMAP.md` |
 | **Deferred** | **4** | F-08 the export with authorisation, F-09 the bulk import, the multi-tenancy, and one more — each with the reason it is valid but not now |
 | **Rejected** | **2** | the real-time dashboard (the WebSocket push), the message queue for the OCR |
 
 A roadmap that promises everything delivers nothing. The point of Phase 9 was
 to produce a **decision** for each feature, not a wish list.
+
+### 9.1 F-07 — the retention policy ✅ implemented
+
+The legal obligation is now a mechanism, not an assumption. The system stores
+the images of the national ID cards of real people, and such data must be
+erased when the purpose that required it has expired.
+
+**The crucial split: the image is deleted, the metadata is kept.** The
+organisation needs the *record* of a document — its type, its number, its
+dates — long after it needs the *image* of it. Deleting both would destroy the
+business data; keeping both for ever would violate the law.
+
+| Piece | Where |
+|---|---|
+| The configuration | `DataRetention` in `appsettings.json` — the period (2555 days by default), the interval, the switch, the batch size |
+| The purge | `SRC/UserManagement.Api/Data/Retention/RetentionService.cs` |
+| The background job | `SRC/UserManagement.Api/Data/Retention/RetentionPurgeService.cs` — runs every 24 h |
+| The operator's lever | `GET /api/v1/admin/retention/preview` and `POST /api/v1/admin/retention/purge` |
+
+**The two safety properties.** The asset is deleted FIRST and the references
+are cleared only when the deletion succeeded — the other order would leave an
+image on the CDN that no record points at. And the delete goes through the
+durable queue of Phase 6, so a Cloudinary outage cannot lose the obligation:
+the failure is queued and retried.
+
+**The dry-run mode.** `PurgeEnabled = false` (or `?dryRun=true` on the
+endpoint) reports what *would* be deleted without deleting it. A purge that
+cannot be previewed is a purge that an administrator will be afraid to enable.
+
+**The tests** — 21 of them (`tests/UserManagement.Api.Tests/Retention/`). They
+assert the image is deleted, the metadata is kept, a document that is not old
+enough is left alone, a FAILED deletion does not clear the references, the
+dry-run deletes nothing, the two policies are independent, and the audit entry
+carries no personal data.
 
 ---
 
@@ -837,6 +871,7 @@ new optional fields.
 | **The OCR queue depth is 2** | 3 in-flight images is ~216 MB on top of the model | more RAM, or a horizontal scale-out of the OCR tier |
 | **The refresh tokens cannot be revoked in bulk** | only the SHA-256 hash is stored, so a leak of the store does not leak the tokens — but a per-user revocation needs a token family | a per-user token family with a revocation list |
 | **No automated alerting** | the metrics and the probes exist, but the *alerting rules* need a Prometheus/Alertmanager deployment that this repository does not own | F-05 in the roadmap (1 day) plus a Prometheus deployment |
+| **The edit history is not kept yet** | F-01 (the per-field edit history) is a roadmap item; the *audit trail* of Phase 2 already records who changed what, and it is now purged by the retention policy | F-01 (1 day) — the audit log is the raw material, the UI is what is missing |
 | **The Cloudinary reconciliation is manual** | the report and the queue-status endpoint exist, but a human has to look | an alerting rule on the queue depth |
 | **No backup/restore automation** | the restore *mechanism* for a soft-deleted record exists and is tested; a **database** backup/restore needs an infrastructure decision | a MongoDB Atlas backup policy or a `mongodump` cron |
 | **The Docker images were not built locally** | Docker is not installed on the machine that ran this review | a machine with a Docker daemon; the CI pipeline builds them on every push |
@@ -856,7 +891,7 @@ new optional fields.
 
 | # | Step | Cost | Why it is next |
 |---|---|---|---|
-| 1 | **F-07 — the retention policy** | 2 d | it is the *legal* one. The tombstone archive already has a TTL index; the policy has to say how long the personal data is kept |
+| 1 | ~~**F-07 — the retention policy**~~ | 2 d | ✅ **done** — the legal obligation is now a mechanism: `RetentionService`, the background job, the preview/run endpoints, 21 tests |
 | 2 | **F-05 — the alerting rules** | 1 d | the metrics and the probes are there; an operator still has to watch them by hand |
 | 3 | **F-02 — the image-quality warning** | 1.5 d | it prevents the worst OCR input from reaching the engine at all |
 | 4 | **F-04 — the statistics dashboard** | 1.5 d | the metrics are already collected — a dashboard is just a view over them |

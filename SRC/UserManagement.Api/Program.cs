@@ -8,6 +8,7 @@ using System.Threading.RateLimiting;
 using UserManagement.Api.Auth;
 using UserManagement.Api.Data.Mongo;
 using UserManagement.Api.Data.Mongo.Repositories;
+using UserManagement.Api.Data.Retention;
 using UserManagement.Api.FileStorage;
 using UserManagement.Api.Http;
 using UserManagement.Api.Middleware;
@@ -299,6 +300,17 @@ builder.Services.AddScoped<IPendingFileDeletionRepository, PendingFileDeletionRe
 builder.Services.AddScoped<IFileDeletionService, FileDeletionService>();
 builder.Services.AddScoped<FileReconciliationService>();
 
+// ---------------------------------------------------------------------------
+// F-07 - the retention policy of the personal data.
+//
+// The system stores the images of the national ID cards of real people, and such
+// data must be erased when the purpose that required it has expired. The service
+// deletes the IMAGE and keeps the METADATA; the background job runs it on a
+// schedule and the admin controller can preview and trigger it by hand.
+// ---------------------------------------------------------------------------
+builder.Services.Configure<DataRetentionOptions>(builder.Configuration.GetSection(DataRetentionOptions.SectionName));
+builder.Services.AddScoped<RetentionService>();
+
 // Domain services
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IUserService, UserService>();
@@ -378,6 +390,11 @@ builder.Services.AddHostedService<OcrCleanupService>();
 // completed, and it is the safety net behind the two delete paths of the
 // application.
 builder.Services.AddHostedService<FileDeletionRetryService>();
+
+// F-07 - the background job that enforces the retention policy. It runs the same
+// purge as the admin controller, on a configurable schedule, and it honours the
+// PurgeEnabled switch: with the switch off it only reports what it would do.
+builder.Services.AddHostedService<RetentionPurgeService>();
 
 // Kestrel / form options for large file uploads
 var maxRequestBodyBytes = builder.Configuration.GetValue<long?>("FileStorage:MaxRequestBodyBytes") ?? 11_534_336L;

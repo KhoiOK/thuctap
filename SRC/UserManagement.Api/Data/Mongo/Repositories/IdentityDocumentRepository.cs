@@ -217,6 +217,83 @@ public sealed class IdentityDocumentRepository : IIdentityDocumentRepository
 
         return result;
     }
+
+    public async Task<IReadOnlyList<IdentityDocument>> ListImagesPastRetentionAsync(
+        DateTime olderThanUtc,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        if (limit <= 0)
+        {
+            return Array.Empty<IdentityDocument>();
+        }
+
+        // The documents that still hold an image. The front image is always present,
+        // so its public id is the marker of "this document still has an image".
+        var hasImage = Builders<IdentityDocumentDocument>.Filter.Ne(
+            d => d.FrontImagePublicId, string.Empty);
+
+        // The documents created before the cut-off. The age is measured from
+        // CreatedAt and not from UpdatedAt: an administrative correction must not
+        // reset the retention clock.
+        var oldEnough = Builders<IdentityDocumentDocument>.Filter.Lt(
+            d => d.CreatedAt, MongoMappings.ToUtc(olderThanUtc));
+
+        // The documents of the live users only. The soft-deleted users are handled
+        // by the soft-delete path, which archives the documents and deletes their
+        // assets - the retention policy must not race with it.
+        var liveUserIds = await _documents.Database
+            .GetCollection<UserDocument>(MongoDbContext.CollectionName<UserDocument>())
+            .Find(Builders<UserDocument>.Filter.Eq(u => u.IsDeleted, false))
+            .Project(u => u.Id)
+            .ToListAsync(cancellationToken);
+
+        if (liveUserIds.Count == 0)
+        {
+            return Array.Empty<IdentityDocument>();
+        }
+
+        var filter = hasImage & oldEnough & Builders<IdentityDocumentDocument>.Filter.In(
+            d => d.UserId,
+            liveUserIds);
+
+        // The oldest first: the purge works from the back of the backlog, so the
+        // documents that have waited the longest are handled first.
+        var documents = await _documents
+            .Find(filter)
+            .Sort(Builders<IdentityDocumentDocument>.Sort.Ascending(d => d.CreatedAt))
+            .Limit(limit)
+            .ToListAsync(cancellationToken);
+
+        return documents.Select(d => d.ToEntity()).ToList();
+    }
+
+    public async Task<bool> ClearImagesAsync(
+        Guid documentId,
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        var filter = Builders<IdentityDocumentDocument>.Filter.Eq(d => d.Id, documentId)
+                     & Builders<IdentityDocumentDocument>.Filter.Eq(d => d.UserId, userId);
+
+        // Only the image fields are cleared. The metadata - the type, the number,
+        // the dates - is deliberately kept: the organisation needs the record of
+        // the document long after it needs the image of it.
+        var update = Builders<IdentityDocumentDocument>.Update
+            .Set(d => d.FrontImagePublicId, string.Empty)
+            .Set(d => d.BackImagePublicId, (string?)null)
+            .Set(d => d.FrontImageVersion, (long?)null)
+            .Set(d => d.BackImageVersion, (long?)null)
+            .Set(d => d.FrontImageWidth, (int?)null)
+            .Set(d => d.FrontImageHeight, (int?)null)
+            .Set(d => d.BackImageWidth, (int?)null)
+            .Set(d => d.BackImageHeight, (int?)null)
+            .Set(d => d.UpdatedAt, MongoMappings.ToUtc(DateTime.UtcNow));
+
+        var result = await _documents.UpdateOneAsync(filter, update, cancellationToken: cancellationToken);
+
+        return result.MatchedCount > 0;
+    }
 }
 
 /// <summary>

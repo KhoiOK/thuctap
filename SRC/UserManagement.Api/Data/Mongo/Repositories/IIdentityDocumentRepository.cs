@@ -62,4 +62,53 @@ public interface IIdentityDocumentRepository
         int page = 1,
         int pageSize = 100,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lists the documents whose IMAGE is older than the retention period (F-07).
+    ///
+    /// <para>
+    /// A document qualifies when it still holds at least one image (the front one is
+    /// always present) AND that image is old enough. The age is measured from
+    /// <c>CreatedAt</c> - the moment the card was registered - and not from the last
+    /// update, because an administrative correction must not reset the retention
+    /// clock and keep a card's image alive for ever.
+    /// </para>
+    ///
+    /// <para>
+    /// The documents of the soft-deleted users are EXCLUDED: their images are
+    /// already being deleted by the soft-delete path, and the retention policy must
+    /// not fight it.
+    /// </para>
+    /// </summary>
+    /// <param name="olderThanUtc">
+    /// The documents created before this instant are the candidates. The caller
+    /// computes it from the configured retention period.
+    /// </param>
+    /// <param name="limit">The maximum number of documents to return.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task<IReadOnlyList<IdentityDocument>> ListImagesPastRetentionAsync(
+        DateTime olderThanUtc,
+        int limit,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Clears the image references of a document, keeping its metadata (F-07).
+    ///
+    /// <para>
+    /// This is the operation that implements the crucial split of the retention
+    /// policy: the IMAGE is deleted, the RECORD is kept. After this call the
+    /// document still knows its type, its number and its dates - the business data -
+    /// but it no longer points at any asset on the CDN.
+    /// </para>
+    ///
+    /// <para>
+    /// It is idempotent: clearing an already-cleared document changes nothing and
+    /// reports <c>false</c>.
+    /// </para>
+    /// </summary>
+    /// <returns><c>true</c> when the document was found and updated.</returns>
+    Task<bool> ClearImagesAsync(
+        Guid documentId,
+        Guid userId,
+        CancellationToken cancellationToken = default);
 }
