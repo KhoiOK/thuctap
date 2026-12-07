@@ -136,7 +136,7 @@ Quy ước:
 |---|---|---|---|
 | H-1 | GET | `/health/live` | Liveness — tiến trình còn sống, không phụ thuộc MongoDB |
 | H-2 | GET | `/health/ready` | Readiness — 503 nếu MongoDB không reachable hoặc thiếu index bắt buộc |
-| H-3 | GET | `/metrics` | 15 metric theo định dạng Prometheus (request, OCR, MongoDB, RAM, CPU) |
+| H-3 | GET | `/metrics` | 21 metric theo định dạng Prometheus (request, OCR, MongoDB, RAM, CPU, giới hạn bộ nhớ container, hàng đợi xóa file) — F-05 |
 | H-4 | GET | `/api/v1/health` | Endpoint health cũ (giữ lại cho monitoring hiện có) |
 
 > API-12, API-12b, API-13 được đặc tả chi tiết trong `docs/OCR-Cloudinary-Spec.md` §5.
@@ -144,6 +144,13 @@ Quy ước:
 > API-16, API-17 được đặc tả chi tiết trong `docs/PHASE-9-FEATURE-ROADMAP.md` §4.4.
 > Nhóm A được đặc tả chi tiết trong `docs/PHASE-1-SECURITY.md` §4.
 > Nhóm D được đặc tả chi tiết trong `docs/PHASE-8-DEVOPS.md` §6.8.
+>
+> **F-05 — cảnh báo (alerting).** Các quy tắc Prometheus nằm ở
+> `deploy/prometheus/alerts.yml`, dashboard Grafana ở
+> `deploy/grafana/dashboards/user-management-api.json`, và stack giám sát ở
+> `docker-compose.monitoring.yml`. Validator `tools/validate_alerts.py` kiểm tra
+> mọi metric mà rule tham chiếu có thực sự tồn tại — chạy trong CI và trong
+> test .NET (`tests/UserManagement.Api.Tests/Phase9/`).
 
 ## 3. Chi tiết endpoint
 

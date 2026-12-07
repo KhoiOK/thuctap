@@ -1,0 +1,80 @@
+# ============================================================================
+# The Prometheus configuration (F-05).
+#
+# The repository ships the configuration, not the deployment. The two things
+# that belong to the deployment are the retention of the metrics and the
+# destination of the alerts, and they are here as commented examples.
+#
+# The scrape targets:
+#   api        - the ASP.NET Core API. Its /metrics endpoint is ANONYMOUS on
+#                purpose: a scraper has no session, and a token would only
+#                make the monitoring depend on the authentication it is
+#                supposed to observe.
+#   paddleocr  - the OCR service. It exposes the same exposition format.
+#
+# The rules of the alerts are loaded from alerts.yml, and the destination of
+# the alerts is configured in alertmanager.yml (see the example file).
+# ============================================================================
+
+global:
+  # How often the metrics are scraped. 15 seconds is the Prometheus default,
+  # and it is short enough for the alerting rules (which are evaluated every
+  # 30 s) to see a change quickly.
+  scrape_interval: 15s
+  scrape_timeout: 10s
+
+  # How long the metrics are kept. The default is 15 days; a month is enough
+  # to compare this month with the last one, and it is what a machine with a
+  # small disk can afford.
+  #
+  # The labels that are attached to EVERY metric of this Prometheus. They
+  # identify the instance, not the metric - the name of the environment, so a
+  # staging and a production Prometheus do not mix their series.
+  external_labels:
+    monitor: user-management
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+# The destination of the alerts. The Alertmanager is a service of the
+# monitoring stack, so the Prometheus knows it by its name. The receivers of
+# the Alertmanager are the example ones - a deployment replaces that file with
+# its own.
+alertmanagers:
+  - static_configs:
+      - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  # -------------------------------------------------------------------------
+  # The API.
+  # -------------------------------------------------------------------------
+  - job_name: api
+    metrics_path: /metrics
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["api:5001"]
+        labels:
+          service: api
+          tier: backend
+
+  # -------------------------------------------------------------------------
+  # The OCR service.
+  # -------------------------------------------------------------------------
+  - job_name: paddleocr
+    metrics_path: /metrics
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["paddleocr:8100"]
+        labels:
+          service: ocr
+          tier: engine
+
+  # -------------------------------------------------------------------------
+  # Prometheus itself - the health of the monitoring is a monitoring question
+  # of its own.
+  # -------------------------------------------------------------------------
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          service: monitoring

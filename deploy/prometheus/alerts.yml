@@ -1,0 +1,247 @@
+# ============================================================================
+# The alerting rules of the API (F-05).
+#
+# The metrics of Phase 8 were a museum until something consumed them. These
+# rules are that something: each one is chosen by the FAILURE it detects, not
+# by the metric it reads.
+#
+# The destination of the alerts (Slack, an email, PagerDuty) is a property of
+# the DEPLOYMENT, not of the code. The repository ships the rules; the
+# deployment ships the destination. That is why there is no "alertmanager"
+# section here - see deploy/prometheus/alertmanager.example.yml.
+#
+# The rules are validated by tools/validate_alerts.py, which checks that every
+# rule refers to a metric that the application really exposes.
+# ============================================================================
+groups:
+  - name: user-management-availability
+    # How often the rules are evaluated.
+    interval: 30s
+    rules:
+      # ---------------------------------------------------------------------
+      # The database is down. The API cannot serve anything without it, so
+      # this is a PAGE, not a ticket.
+      # ---------------------------------------------------------------------
+      - alert: MongoDbDown
+        expr: api_mongodb_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: api
+        annotations:
+          summary: MongoDB is unreachable from the API
+          description: >-
+            The API cannot reach MongoDB for more than a minute. Every
+            endpoint that touches the data fails. The API process itself is
+            probably still running, so the readiness probe answers 503.
+          runbook: Check the mongo container, the replica set and the network.
+
+      # ---------------------------------------------------------------------
+      # The OCR engine is not producing results.
+      #
+      # The rule needs BOTH conditions, and that is the important part:
+      # a system with no users must NOT page the on-call engineer at 3 a.m.
+      # "No successful scan for 10 minutes" alone would fire on every idle
+      # night. So the traffic condition is mandatory - the OCR is being used
+      # AND it is failing.
+      #
+      # The traffic is the BUSINESS traffic: the scrape of Prometheus is not
+      # traffic, otherwise the condition would always be true.
+      # ---------------------------------------------------------------------
+      - alert: OcrServiceDown
+        expr: |
+          (
+            rate(api_ocr_scans_total{outcome="success"}[10m]) == 0
+          )
+          and
+          (
+            rate(api_business_requests_total[10m]) > 0
+          )
+        for: 5m
+        labels:
+          severity: critical
+          service: ocr
+        annotations:
+          summary: The OCR engine produces no successful scan while the system is in use
+          description: >-
+            For the last 10 minutes there was no successful OCR scan, while
+            the API is receiving business traffic. The OCR service is down,
+            unreachable, or rejecting everything it receives. The users can
+            still enter the data by hand, so the product is degraded rather
+            than broken - but the main feature does not work.
+          runbook: Check the paddleocr container, its health probe and its logs.
+
+      # ---------------------------------------------------------------------
+      # The API is failing for a significant share of the requests.
+      # ---------------------------------------------------------------------
+      - alert: HighErrorRate
+        expr: |
+          (
+            rate(api_server_errors_total[5m])
+            /
+            clamp_min(rate(api_requests_total[5m]), 1)
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          service: api
+        annotations:
+          summary: More than 5 % of the requests fail with a 5xx
+          description: >-
+            The share of the requests that answer with a server error is above
+            5 % over 5 minutes. Something is broken for a significant part of
+            the traffic.
+          runbook: Look at the logs of the 5xx, correlated by the trace id.
+
+      # ---------------------------------------------------------------------
+      # The users are waiting.
+      # ---------------------------------------------------------------------
+      - alert: HighRequestLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(api_request_duration_milliseconds_bucket[5m]))
+          ) > 2000
+        for: 10m
+        labels:
+          severity: warning
+          service: api
+        annotations:
+          summary: The p95 of the request duration is above 2 seconds
+          description: >-
+            95 % of the requests take more than 2 seconds. The users are
+            waiting.
+          runbook: Check the latency of MongoDB and of the OCR service.
+
+      # ---------------------------------------------------------------------
+      # The OCR engine is saturated.
+      #
+      # This is a CAPACITY alert, not a bug: the backpressure of the engine is
+      # working as designed, and the answer is more capacity, not a fix.
+      # ---------------------------------------------------------------------
+      - alert: OcrEngineSaturated
+        expr: rate(api_ocr_queue_rejections_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: ocr
+        annotations:
+          summary: The OCR engine refuses scans because it is saturated
+          description: >-
+            Scans are being refused because the OCR queue is full. The
+            engine needs more capacity (a second worker, or a longer timeout),
+            or the limit OCR_MAX_PENDING_REQUESTS has to be raised.
+          runbook: Scale the OCR service, or raise the queue depth of the engine.
+
+      # ---------------------------------------------------------------------
+      # The container is about to be killed.
+      #
+      # The threshold is a RATIO of the limit of the container, not an absolute
+      # number of bytes: the limit is 512 MB in the compose file and something
+      # else in production, so an absolute threshold would fire on one machine
+      # and on no other. The ratio means the same thing everywhere.
+      #
+      # The metric is 0 when the process runs without a container limit, and
+      # 0 > 0.8 is false, so the rule stays silent on a developer machine.
+      # ---------------------------------------------------------------------
+      - alert: MemoryPressure
+        expr: api_container_memory_usage_ratio > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          service: api
+        annotations:
+          summary: The API uses more than 80 % of the memory limit of its container
+          description: >-
+            The resident memory of the API is above 80 % of the limit of its
+            container. The container is close to being killed by the runtime.
+          runbook: Raise the memory limit of the API, or find the leak.
+
+      # ---------------------------------------------------------------------
+      # The background pipeline is stuck.
+      #
+      # The queue of the pending deletions must SHRINK. A queue that is not
+      # shrinking while it is not empty means the retry job is not working.
+      #
+      # The comparison is with the value of 30 minutes ago, so the rule does
+      # not fire on a queue that is simply deep but draining.
+      # ---------------------------------------------------------------------
+      - alert: AuditPipelineStalled
+        expr: |
+          api_pending_file_deletions > 0
+          and
+          (
+            api_pending_file_deletions
+            >= on() (api_pending_file_deletions offset 30m)
+          )
+        for: 15m
+        labels:
+          severity: warning
+          service: api
+        annotations:
+          summary: The queue of the pending asset deletions is not shrinking
+          description: >-
+            The durable queue of the asset deletions has not shrunk for 30
+            minutes. The background retry job is either not running or is
+            failing. The assets of the deleted documents may stay on the CDN.
+          runbook: Check the FileDeletionRetryService job and the Cloudinary credentials.
+
+      # ---------------------------------------------------------------------
+      # A deletion was abandoned for good.
+      #
+      # This one is not "the pipeline is stuck" - it is "the pipeline gave up".
+      # The asset is on the CDN and nothing will ever remove it.
+      # ---------------------------------------------------------------------
+      - alert: FileDeletionAbandoned
+        expr: api_abandoned_file_deletions > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: api
+        annotations:
+          summary: Some asset deletions were abandoned and will never be retried
+          description: >-
+            One or more deletions failed so many times that the retry job gave
+            up. The assets are still on the CDN and must be removed by hand.
+          runbook: Run the reconciliation report and delete the assets by hand.
+
+  - name: user-management-capacity
+    # The capacity group is evaluated less often - it is about trends, not
+    # about outages.
+    interval: 2m
+    rules:
+      # ---------------------------------------------------------------------
+      # The OCR queue is long. The scans are not refused yet, but they are
+      # waiting - and the waiting is what the user feels.
+      # ---------------------------------------------------------------------
+      - alert: OcrQueueBacklog
+        expr: api_ocr_queue_length > 1
+        for: 10m
+        labels:
+          severity: info
+          service: ocr
+        annotations:
+          summary: The OCR queue is longer than one scan
+          description: >-
+            More than one scan is waiting for the OCR engine at the same time.
+            The engine is close to its capacity limit.
+          runbook: Watch the trend - the capacity alert fires when the scans start being refused.
+
+      # ---------------------------------------------------------------------
+      # The requests are being rate limited. This is not a fault: the limiter
+      # is doing its job. It is information - a lot of it means a client is
+      # misbehaving, or an attack is running.
+      # ---------------------------------------------------------------------
+      - alert: HighRateLimiting
+        expr: rate(api_rate_limited_total[10m]) > 1
+        for: 10m
+        labels:
+          severity: info
+          service: api
+        annotations:
+          summary: A significant share of the requests is rejected by the rate limiter
+          description: >-
+            More than one request per second is refused by the rate limiter.
+            This is the limiter working as designed, but it is worth knowing:
+            it is either a misbehaving client or an attack.
+          runbook: Look at the label of the policy - login, api, upload or ocr.

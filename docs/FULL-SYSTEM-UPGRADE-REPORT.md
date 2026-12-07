@@ -527,8 +527,8 @@ enough, a sharded database is cost without benefit.
 
 | Decision | Count | Which |
 |---|---|---|
-| Already implemented | **14** | the OCR preview/confirm flow, the soft delete + restore, the audit log, the rate limiting, the metrics, the health probes, the correlation id, the idempotency, the file-storage reconciliation, the role model, the upload guard, the Docker images, the CI pipeline, and the **retention policy** (F-07) |
-| **To implement** | **5** | F-01 the edit history, F-02 the image-quality warning, F-03 the OCR history, F-04 the statistics dashboard, F-05 the alerting rules — each with a design, the step table, the cost and the value in `docs/PHASE-9-FEATURE-ROADMAP.md` |
+| Already implemented | **15** | the OCR preview/confirm flow, the soft delete + restore, the audit log, the rate limiting, the metrics, the health probes, the correlation id, the idempotency, the file-storage reconciliation, the role model, the upload guard, the Docker images, the CI pipeline, the **retention policy** (F-07) and the **alerting rules** (F-05) |
+| **To implement** | **4** | F-01 the edit history, F-02 the image-quality warning, F-03 the OCR history, F-04 the statistics dashboard — each with a design, the step table, the cost and the value in `docs/PHASE-9-FEATURE-ROADMAP.md` |
 | **Deferred** | **4** | F-08 the export with authorisation, F-09 the bulk import, the multi-tenancy, and one more — each with the reason it is valid but not now |
 | **Rejected** | **2** | the real-time dashboard (the WebSocket push), the message queue for the OCR |
 
@@ -568,6 +568,57 @@ assert the image is deleted, the metadata is kept, a document that is not old
 enough is left alone, a FAILED deletion does not clear the references, the
 dry-run deletes nothing, the two policies are independent, and the audit entry
 carries no personal data.
+
+### 9.2 F-05 — the alerting rules ✅ implemented
+
+The metrics of Phase 8 were a museum: nothing consumed them. They are now the
+input of a real alerting stack, and the rules are validated in the CI so that
+they cannot rot.
+
+| Piece | Where |
+|---|---|
+| The rules | `deploy/prometheus/alerts.yml` — 10 alerts in two groups (7 availability, 2 capacity, plus the abandoned deletions) |
+| The scrape | `deploy/prometheus/prometheus.yml` — the API, the OCR service and Prometheus itself |
+| The routing | `deploy/prometheus/alertmanager.example.yml` — the **example**, because the destination of a page is a property of the deployment |
+| The dashboard | `deploy/grafana/dashboards/user-management-api.json` — importable as it is |
+| The stack | `docker-compose.monitoring.yml` — Prometheus, Alertmanager and Grafana, on the network of the application |
+| The validator | `tools/validate_alerts.py` — runs in the CI |
+
+**The two rules that needed a new metric.**
+
+`OcrServiceDown` must not fire on an idle system. The condition "no successful
+scan for 10 minutes" alone would page the on-call engineer at 3 a.m. for a
+system with no users. The rule therefore requires the **business** traffic to be
+non-zero — and the new `api_business_requests_total` counter deliberately
+**excludes the Prometheus scrape itself**, because a scraper that runs every
+15 seconds would keep the condition true for ever and the alert would never
+fire at all.
+
+`MemoryPressure` must compare against the **limit of the container**, not
+against an absolute number of bytes. The new
+`api_container_memory_usage_ratio` gauge reads the cgroup (v2 `memory.max`,
+then v1 `memory.limit_in_bytes`) and reports the resident memory divided by
+that limit, so "80 % of the limit" means the same thing on a 512 MB container
+and on a 4 GB one. On a developer machine, with no limit at all, the ratio is 0
+and the rule stays silent.
+
+**The validator is what makes the feature durable.** The rules are
+configuration, and configuration fails *silently*: a rule that refers to a
+metric that does not exist never fires, and nobody notices until the outage it
+was supposed to catch has passed. `tools/validate_alerts.py` extracts the
+metric names out of the **source of the registries** (`ApiMetrics.cs` and the
+`metrics.py` of the OCR service), so the list can never drift from the code,
+and cross-checks every rule, every scrape configuration and every panel of the
+dashboard against it. It also checks the *purpose* of the rules: that
+`OcrServiceDown` requires the traffic, that `MemoryPressure` uses the ratio,
+and that `AuditPipelineStalled` compares the depth of the queue with its own
+value of the past — a queue that is deep but draining is not a stall.
+
+**The tests** — 22 of them (`tests/UserManagement.Api.Tests/Phase9/`). The
+same check as the validator, in the .NET suite, so `dotnet test` alone catches
+a broken rule; plus the runtime properties the static validator cannot know:
+that the business counter really excludes the scrapes, and that the memory
+ratio really stays between 0 and 1.
 
 ---
 
@@ -870,9 +921,9 @@ new optional fields.
 | **The OCR model needs ~570 MB of RAM** | the model *is* the product; a lighter one reads the card worse | a distilled model, at an accuracy cost that the business has to accept |
 | **The OCR queue depth is 2** | 3 in-flight images is ~216 MB on top of the model | more RAM, or a horizontal scale-out of the OCR tier |
 | **The refresh tokens cannot be revoked in bulk** | only the SHA-256 hash is stored, so a leak of the store does not leak the tokens — but a per-user revocation needs a token family | a per-user token family with a revocation list |
-| **No automated alerting** | the metrics and the probes exist, but the *alerting rules* need a Prometheus/Alertmanager deployment that this repository does not own | F-05 in the roadmap (1 day) plus a Prometheus deployment |
+| **No automated alerting** | ~~the metrics and the probes exist, but the *alerting rules* need a Prometheus/Alertmanager deployment that this repository does not own~~ | **resolved** — F-05 ships the rules, the dashboard and the monitoring stack; what remains is the *destination* of the pages, which is a property of the deployment |
 | **The edit history is not kept yet** | F-01 (the per-field edit history) is a roadmap item; the *audit trail* of Phase 2 already records who changed what, and it is now purged by the retention policy | F-01 (1 day) — the audit log is the raw material, the UI is what is missing |
-| **The Cloudinary reconciliation is manual** | the report and the queue-status endpoint exist, but a human has to look | an alerting rule on the queue depth |
+| **The Cloudinary reconciliation is manual** | ~~the report and the queue-status endpoint exist, but a human has to look~~ | **resolved** — the `AuditPipelineStalled` and `FileDeletionAbandoned` rules watch the depth of the queue automatically |
 | **No backup/restore automation** | the restore *mechanism* for a soft-deleted record exists and is tested; a **database** backup/restore needs an infrastructure decision | a MongoDB Atlas backup policy or a `mongodump` cron |
 | **The Docker images were not built locally** | Docker is not installed on the machine that ran this review | a machine with a Docker daemon; the CI pipeline builds them on every push |
 | **The Excel/CSV export and the bulk import** | deferred in Phase 9 — valid features, but not what this system needs yet | F-08 (1.5 d) and F-09 (3 d) in the roadmap |
@@ -892,7 +943,7 @@ new optional fields.
 | # | Step | Cost | Why it is next |
 |---|---|---|---|
 | 1 | ~~**F-07 — the retention policy**~~ | 2 d | ✅ **done** — the legal obligation is now a mechanism: `RetentionService`, the background job, the preview/run endpoints, 21 tests |
-| 2 | **F-05 — the alerting rules** | 1 d | the metrics and the probes are there; an operator still has to watch them by hand |
+| 2 | ~~**F-05 — the alerting rules**~~ | 1 d | ✅ **done** — 10 rules, a dashboard, the monitoring stack and a validator that runs in the CI; 22 tests |
 | 3 | **F-02 — the image-quality warning** | 1.5 d | it prevents the worst OCR input from reaching the engine at all |
 | 4 | **F-04 — the statistics dashboard** | 1.5 d | the metrics are already collected — a dashboard is just a view over them |
 | 5 | **F-01 — the edit history** | 1 d | the audit log already records the events; this surfaces them in the UI |
@@ -901,15 +952,21 @@ new optional fields.
 
 ### F.4 The one thing to do first
 
-**Turn the probes and the metrics into alerts.** The system is now fully
-instrumented and nothing acts on the instrumentation. The three alerts that
-matter on day one:
+**Point the alerting at the real destination.** The rules, the dashboard and the
+monitoring stack are now in the repository, and the validator in the CI keeps
+them honest. What is left is a property of the *deployment*: where the pages go
+(Slack, an email, PagerDuty). Copy
+`deploy/prometheus/alertmanager.example.yml`, point it at the real channel, and
+bring the stack up with `docker compose -f docker-compose.monitoring.yml up -d`.
 
-1. `/health/ready` failing on the API → the database is unreachable or the
-   indexes are missing.
-2. `ocr_queue_length` above 1 for more than 5 minutes → the OCR tier is
-   saturated and the scans will start timing out.
-3. `mongo_up == 0` → the same as (1), but seen from the data layer.
+The three alerts that matter on day one:
+
+1. `MongoDbDown` → the database is unreachable; the API cannot serve anything.
+2. `OcrServiceDown` → the OCR tier is down **while the system is in use** — the
+   condition on the business traffic is what keeps it from firing on an idle
+   night.
+3. `AuditPipelineStalled` → the durable deletion queue is not shrinking; the
+   assets of the deleted documents may stay on the CDN.
 ---
 
 ## Appendix G — the Phase 10 acceptance checklist

@@ -1,0 +1,95 @@
+# ============================================================================
+# The Alertmanager configuration - an EXAMPLE (F-05).
+#
+# The repository ships the ALERT RULES; the destination of an alert belongs to
+# the deployment. This file is the template of that destination: copy it, fill
+# in the receivers of your organisation, and mount it where the Alertmanager
+# of the deployment reads it.
+#
+# There is no destination configured by default, and that is deliberate: a
+# committed receiver with a placeholder URL would send the alerts of a
+# development instance to a channel that nobody reads - or, worse, to a real
+# channel of the production system.
+# ============================================================================
+
+route:
+  # The default receiver - the one that gets everything that no other rule
+  # routes elsewhere.
+  receiver: default
+
+  # How long the Alertmanager waits before it groups the alerts of the same
+  # service into one notification. Without it, a MongoDB outage produces one
+  # message per evaluation - 2 per minute, for as long as the outage lasts.
+  group_by: [alertname, service]
+  group_wait: 30s
+  group_interval: 5m
+
+  # How long an alert stays "firing" before it is resolved. A short one would
+  # resolve an alert that is still true and fire it again.
+  repeat_interval: 4h
+
+  # The routes. The ORDER matters - the first rule that matches wins.
+  routes:
+    # A critical alert goes to the on-call engineer, and it repeats every
+    # 30 minutes: a database that is down for three hours must keep
+    # notifying.
+    - receiver: oncall
+      matchers:
+        - severity = critical
+      group_wait: 10s
+      repeat_interval: 30m
+
+    # The warnings go to the team, once every four hours.
+    - receiver: team
+      matchers:
+        - severity = warning
+
+    # The informational ones go to the team as well, but they never repeat -
+    # a backlog that grows slowly is information, not an emergency.
+    - receiver: team
+      matchers:
+        - severity = info
+      repeat_interval: 24h
+
+# The receivers. Fill in the ones of your organisation.
+receivers:
+  # The default receiver - a webhook that does not exist yet. Replace it.
+  - name: default
+    webhook_configs:
+      - url: http://alert-receiver:8080/alerts
+        send_resolved: true
+
+  # The on-call engineer. The example uses Slack; a PagerDuty integration is
+  # the usual choice for a page.
+  - name: oncall
+    slack_configs:
+      - channel: "#oncall"
+        username: alertmanager
+        send_resolved: true
+        text: "{{ range .Alerts }}{{ .Annotations.summary }}\n{{ .Annotations.description }}\n{{ end }}"
+
+  # The team.
+  - name: team
+    webhook_configs:
+      - url: http://alert-receiver:8080/alerts
+        send_resolved: true
+
+# The inhibition rules - the alerts that make no sense when another one is
+# already firing.
+inhibit_rules:
+  # A broken database causes EVERYTHING to fail: the error rate goes up, the
+  # latency goes up. Those alerts are noise while MongoDbDown is firing.
+  - source_matchers:
+      - alertname = MongoDbDown
+    target_matchers:
+      - alertname in (HighErrorRate, HighRequestLatency)
+    equal: [service]
+
+  # An abandoned deletion is a permanent orphan. It is worth reporting on its
+  # own, but not while the pipeline is still stuck - the stuck one is the
+  # cause.
+  - source_matchers:
+      - alertname = AuditPipelineStalled
+    target_matchers:
+      - alertname = FileDeletionAbandoned
+    equal: [service]

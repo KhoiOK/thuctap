@@ -480,12 +480,12 @@ complexity.
 
 | Feature | Decision | Note |
 |---|---|---|
-| Alert when the OCR service is down | 🆕 **to implement** | see F-05 |
-| Alert when MongoDB loses the connection | 🆕 **to implement** | see F-05 |
+| Alert when the OCR service is down | ✅ **done** | see F-05 — `OcrServiceDown`, with the business-traffic condition |
+| Alert when MongoDB loses the connection | ✅ **done** | see F-05 — `MongoDbDown` |
 | Retry the background tasks in a controlled way | ✅ **done** | `FileDeletionRetryService` (Phase 6), `OcrCleanupService` (Phase 3), `pendingFileDeletions` (Phase 6) |
-| Track the Cloudinary files that are no longer referenced | ✅ **done** | the reconciliation of the `FileStorageMaintenance` section of Phase 6 |
+| Track the Cloudinary files that are no longer referenced | ✅ **done** | the reconciliation of the `FileStorageMaintenance` section of Phase 6 — and the `AuditPipelineStalled` rule of F-05 watches the queue |
 
-### 6.2 F-05 — The alerting on the health of the dependencies 🆕
+### 6.2 F-05 — The alerting on the health of the dependencies ✅
 
 **The gap.** The metrics of Phase 8 expose everything an alert needs:
 `api_mongodb_up`, `api_ocr_queue_rejections_total`, `api_server_errors_total`,
@@ -523,6 +523,56 @@ parameter.
 Grafana dashboard is a JSON that can be imported. The destination of the alert
 (Slack, an email, PagerDuty) is a property of the deployment, not of the code
 — the repository ships the *rules*, the deployment ships the *destination*.
+
+**The cost.** ~1 day, and it is pure configuration.
+
+**The value.** It completes the observability of Phase 8. Without it, the
+metrics are a museum.
+
+#### 6.2.1 What was actually built
+
+| The file | What it holds |
+|---|---|
+| `deploy/prometheus/alerts.yml` | the 9 rules, in two groups: 7 on the availability, 2 on the capacity |
+| `deploy/prometheus/prometheus.yml` | the scrape of the API, of the OCR service and of Prometheus itself, plus the loading of the rules |
+| `deploy/prometheus/alertmanager.example.yml` | the routing template — the **example**, because the destination of a page is a property of the deployment |
+| `deploy/grafana/dashboards/user-management-api.json` | the dashboard, importable as it is |
+| `docker-compose.monitoring.yml` | the monitoring stack: Prometheus, Alertmanager and Grafana |
+| `tools/validate_alerts.py` | the validator that keeps the rules honest |
+
+**The rules.** `MongoDbDown`, `OcrServiceDown`, `HighErrorRate`,
+`HighRequestLatency`, `OcrEngineSaturated`, `MemoryPressure`,
+`AuditPipelineStalled`, `FileDeletionAbandoned`, `OcrQueueBacklog`,
+`HighRateLimiting`. Each one carries a severity, a summary, a description and a
+runbook — a page without a runbook is a page that must be decoded under pressure.
+
+**Three metrics had to be added** for the rules to work:
+
+| The metric | Why |
+|---|---|
+| `api_business_requests_total` | the traffic condition of `OcrServiceDown`. **The scrape of Prometheus is not traffic** — a scraper that runs every 15 seconds would keep the condition true for ever and the alert would never fire. The `RequestMetricsMiddleware` now excludes `/metrics` and `/health/*` from this counter |
+| `api_container_memory_limit_bytes` and `api_container_memory_usage_ratio` | the limit of the container, read from the cgroup (v2 `memory.max`, then v1 `memory.limit_in_bytes`). The ratio is what the alert reads: "80 % of the limit" means the same thing on a 512 MB container and on a 4 GB one |
+| `api_pending_file_deletions` and `api_abandoned_file_deletions` | the depth of the durable queue of Phase 6, published by the retry job **and** refreshed at scrape time — a scrape must not depend on the job having run recently |
+
+**The validator is the point of the feature.** The rules are configuration, and
+configuration fails *silently*: a rule that refers to a metric that does not
+exist never fires, and nobody notices until the outage it was supposed to catch
+has passed. `tools/validate_alerts.py` therefore:
+
+1. extracts the metric names out of the **source of the registries** —
+   `ApiMetrics.cs` and the `metrics.py` of the OCR service — so the list can
+   never drift from the code;
+2. cross-checks every rule, every scrape configuration and every panel of the
+   dashboard against that list;
+3. checks the shape of the rules — a severity, a summary, a description, a
+   runbook, a `for`;
+4. checks the conditions that give the rules their **purpose**: that
+   `OcrServiceDown` requires the business traffic, that `MemoryPressure` uses the
+   ratio and not an absolute number, and that `AuditPipelineStalled` compares
+   with its own value of the past.
+
+The validator runs in the CI (the `quality` job) and as a .NET test suite
+(`AlertingAndMetricsTests`), so a broken rule is caught by `dotnet test` too.
 
 **The cost.** ~1 day, and it is pure configuration.
 
@@ -651,7 +701,7 @@ The nine features are not independent, and the order is driven by the
 | 1 | **F-07** The retention policy | the Cloudinary deletion + the retry (done) | 2 d | **The legal one** | **First** ✅ |
 | 2 | **F-04** The statistics dashboard | the OCR history (F-03) for the OCR figures | 1.5 d | High | Second |
 | 3 | **F-03** The OCR history | F-02 for the quality level (optional) | 0.5 d | High | Second |
-| 4 | **F-05** The alerting rules | the metrics (done) | 1 d | High | Third |
+| 4 | **F-05** The alerting rules | the metrics (done) | 1 d | High | Third ✅ |
 | 5 | **F-01** The edit history | the audit log (done) | 1 d | High | Third |
 | 6 | **F-02** The quality warning | the OCR service (done) | 1.5 d | Medium-high | Fourth |
 | 7 | F-08 The export | — | 1.5 d | Medium | On demand |
@@ -695,7 +745,7 @@ with no benefit, and it enlarges the surface that has to be kept secure.
 | F-02 | The quality warning of an image | B | 🆕 to implement | 1.5 d |
 | F-03 | The OCR processing history | B | 🆕 to implement | 0.5 d |
 | F-04 | The statistics dashboard | C | 🆕 to implement | 1.5 d |
-| F-05 | The alerting rules | D | 🆕 to implement | 1 d |
+| F-05 | The alerting rules | D | ✅ **done** | 1 d |
 | F-07 | The retention policy | B | ✅ **done** | 2 d |
 | F-08 | The export with authorisation | A | ⏸️ deferred | 1.5 d |
 | F-09 | The bulk import | A | ⏸️ deferred | 3 d |

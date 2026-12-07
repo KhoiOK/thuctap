@@ -302,6 +302,30 @@ jobs:
       - name: Check the dependencies for a known vulnerability
         run: dotnet list UserManagement.slnx package --vulnerable --include-transitive
 
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install the Python dependencies of the validators
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyyaml
+
+      - name: Check the alerting rules
+        # The rules of F-05 are configuration, and configuration fails SILENTLY:
+        # a rule that refers to a metric that does not exist never fires, and
+        # nobody notices until the outage it was supposed to catch has passed.
+        #
+        # The validator reads the metric names out of the source of the
+        # registries (ApiMetrics.cs and the metrics.py of the OCR service) and
+        # cross-checks every rule, every scrape configuration, every receiver of
+        # the Alertmanager and every panel of the dashboard against them.
+        run: python tools/validate_alerts.py
+
+      - name: Check the compose files
+        run: python tools/validate_compose.py
+
       - name: Check that no secret is committed
         run: |
           # The files that must NEVER be in the repository.

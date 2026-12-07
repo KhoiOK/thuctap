@@ -54,6 +54,26 @@ public static class ApiMetrics
         "api_requests_by_route_total",
         "Total number of HTTP requests, by route template and by status class.");
 
+    /// <summary>
+    /// The number of BUSINESS requests - the requests of the users, WITHOUT the
+    /// scrapes of the monitoring system and without the health probes.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The metric exists because of the alerting. The rule "the OCR produced no
+    /// successful scan for 10 minutes AND the system is being used" must not be
+    /// satisfied by the Prometheus scrape itself: a scraper that runs every 15
+    /// seconds would keep the "there is traffic" condition true for ever, and the
+    /// alert would never fire.
+    /// </para>
+    /// <para>
+    /// The label is the method only - a fixed, tiny set.
+    /// </para>
+    /// </remarks>
+    public static readonly Counter BusinessRequests = Registry.Counter(
+        "api_business_requests_total",
+        "Total number of business HTTP requests, excluding the monitoring scrapes and the health probes.");
+
     // ---------------------------------------------------------------------------
     // The OCR.
     // ---------------------------------------------------------------------------
@@ -115,6 +135,43 @@ public static class ApiMetrics
         () => Process.GetCurrentProcess().WorkingSet64);
 
     /// <summary>
+    /// The memory LIMIT of the container, in bytes - 0 when the process is not
+    /// running in a container with a limit.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The alert on the memory pressure must compare the usage against the LIMIT
+    /// and not against an absolute number, because the limit differs between the
+    /// development machine and the production (512 MB in the compose file). An
+    /// absolute threshold would either fire on every machine or on none.
+    /// </para>
+    /// <para>
+    /// The value is read from the cgroup of the process. Two paths are checked,
+    /// because the layout changed in cgroup v2: the "memory.max" of the current
+    /// cgroup first, then the "memory.limit_in_bytes" of the v1 hierarchy. A limit
+    /// of "max" (v2) or a huge number (v1) means "no limit" and is reported as 0.
+    /// </para>
+    /// </remarks>
+    public static readonly Gauge ContainerMemoryLimit = Registry.Gauge(
+        "api_container_memory_limit_bytes",
+        "Memory limit of the container, in bytes. 0 when the process runs without a container limit.",
+        ContainerMemoryLimitReader.Read);
+
+    /// <summary>
+    /// The ratio between the resident memory and the limit of the container, between
+    /// 0 and 1. 0 when there is no limit.
+    /// </summary>
+    /// <remarks>
+    /// The ratio is what the alert reads, because the threshold of the alert is
+    /// then a plain percentage - "80 % of the limit" - and it means the same thing
+    /// on a 512 MB container and on a 4 GB one.
+    /// </remarks>
+    public static readonly Gauge ContainerMemoryUsageRatio = Registry.Gauge(
+        "api_container_memory_usage_ratio",
+        "Resident memory of the process divided by the memory limit of the container, between 0 and 1.",
+        ContainerMemoryLimitReader.ReadRatio);
+
+    /// <summary>
     /// The CPU time of the process, in seconds. It is a counter in disguise: it
     /// only ever grows, and the rate of growth is the CPU usage.
     /// </summary>
@@ -159,4 +216,34 @@ public static class ApiMetrics
     public static readonly Counter RateLimited = Registry.Counter(
         "api_rate_limited_total",
         "Total number of HTTP requests rejected by the rate limiter, by policy.");
+
+    // ---------------------------------------------------------------------------
+    // The background work.
+    // ---------------------------------------------------------------------------
+
+    /// <summary>
+    /// How many deletions are still waiting for a retry - the depth of the durable
+    /// queue of Phase 6.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is the metric of the alert on the stalled pipeline. A queue that keeps
+    /// growing means the Cloudinary deletes are failing; a queue that does NOT
+    /// shrink while there is work to do means the retry job itself is stuck.
+    /// </para>
+    /// <para>
+    /// The value is a plain gauge with no label - it is a single number.
+    /// </para>
+    /// </remarks>
+    public static readonly Gauge PendingFileDeletions = Registry.Gauge(
+        "api_pending_file_deletions",
+        "Number of asset deletions that are still waiting for a retry.");
+
+    /// <summary>
+    /// How many deletions were abandoned - the ones that failed so many times that
+    /// the retry job gave up. They are permanent orphans and must be removed by hand.
+    /// </summary>
+    public static readonly Gauge AbandonedFileDeletions = Registry.Gauge(
+        "api_abandoned_file_deletions",
+        "Number of asset deletions that were abandoned after too many failed attempts.");
 }

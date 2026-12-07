@@ -16,6 +16,13 @@
     <PackageReference Include="SkiaSharp" Version="4.158.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <!--
+      The alerting rules of F-05 are YAML, and the tests read them to check that
+      every rule refers to a metric that exists. A real parser is used instead of
+      a hand-written one: a test that parses the file wrongly would give a
+      false green, and a false green on the alerting is worse than no test.
+    -->
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
   </ItemGroup>
 
   <ItemGroup>

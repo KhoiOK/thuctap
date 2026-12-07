@@ -595,7 +595,10 @@ app.MapGet("/health/live", () => Results.Ok(new { status = "ok" }))
 // be private, it is a network-level concern (a private subnet or a reverse
 // proxy), not something a token in the scrape config would solve.
 // ---------------------------------------------------------------------------
-app.MapGet("/metrics", async (IMongoDbContext mongo, CancellationToken ct) =>
+app.MapGet("/metrics", async (
+    IMongoDbContext mongo,
+    IPendingFileDeletionRepository pending,
+    CancellationToken ct) =>
 {
     // The MongoDB connectivity is refreshed at scrape time: the gauge reports
     // the state of the LAST ping, so a scrape is also a heartbeat.
@@ -608,6 +611,19 @@ app.MapGet("/metrics", async (IMongoDbContext mongo, CancellationToken ct) =>
     catch (Exception)
     {
         ApiMetrics.MongoUp.Set(0);
+    }
+
+    // The depth of the durable deletion queue is refreshed at scrape time as well.
+    // The background job publishes it too, but a scrape must not depend on the job
+    // having run recently: the alert on the stalled pipeline reads this value.
+    try
+    {
+        ApiMetrics.PendingFileDeletions.Set(await pending.CountPendingAsync(ct));
+        ApiMetrics.AbandonedFileDeletions.Set(await pending.CountAbandonedAsync(ct));
+    }
+    catch (Exception)
+    {
+        // A queue that cannot be counted is a missing value, not a broken scrape.
     }
 
     return Results.Text(

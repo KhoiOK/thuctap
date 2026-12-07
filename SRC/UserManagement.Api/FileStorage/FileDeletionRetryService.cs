@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Options;
 using UserManagement.Api.Data.Mongo.Repositories;
 using UserManagement.Api.FileStorage;
+using UserManagement.Api.Observability;
 
 namespace UserManagement.Api.FileStorage;
 
@@ -136,6 +137,10 @@ public class FileDeletionRetryService : BackgroundService
 
         var records = await pending.ListPendingAsync(_options.BatchSize, cancellationToken);
 
+        // The depth of the queue is published on every run, so that the alerting
+        // can see whether the pipeline is draining (F-05).
+        await PublishQueueDepthAsync(pending, cancellationToken);
+
         if (records.Count == 0)
         {
             return 0;
@@ -184,6 +189,29 @@ public class FileDeletionRetryService : BackgroundService
         }
 
         return deleted;
+    }
+
+    /// <summary>
+    /// Publishes the depth of the queue as metrics.
+    /// </summary>
+    /// <remarks>
+    /// The alert on the stalled pipeline reads them: a queue that is not shrinking
+    /// while there is work to do means the retry job is stuck. The publication
+    /// never throws - a counter that cannot be read must not stop the job.
+    /// </remarks>
+    private async Task PublishQueueDepthAsync(
+        IPendingFileDeletionRepository pending,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            ApiMetrics.PendingFileDeletions.Set(await pending.CountPendingAsync(cancellationToken));
+            ApiMetrics.AbandonedFileDeletions.Set(await pending.CountAbandonedAsync(cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "The depth of the pending deletion queue could not be published.");
+        }
     }
 
     /// <summary>

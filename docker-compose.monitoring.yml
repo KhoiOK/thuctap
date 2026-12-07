@@ -1,0 +1,136 @@
+# ============================================================================
+# The monitoring stack (F-05) - Prometheus, the Alertmanager and Grafana.
+#
+# It is a SEPARATE file on purpose. The main docker-compose.yml is the
+# application, and its RAM budget is documented: the OCR engine alone costs
+# ~800 MB, and a machine with 4 GB of RAM is enough for the whole stack.
+# Prometheus and Grafana add ~500 MB, and a developer who is only running the
+# application does not need them.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
+#
+# The alerting rules are the ones of deploy/prometheus/alerts.yml. They need
+# no configuration: the destination of an alert belongs to the deployment, so
+# the Alertmanager starts with the example receivers and sends nothing until
+# they are filled in.
+#
+# The Grafana dashboard is imported automatically:
+# deploy/grafana/dashboards/user-management-api.json
+#
+# The project name is the SAME as the one of the main compose file, so the two
+# files merge into ONE project and share ONE network - that is what lets the
+# Prometheus reach the API by its name ("api:5001").
+# ============================================================================
+
+name: user-management
+
+services:
+  # -------------------------------------------------------------------------
+  # Prometheus - the collector and the evaluator of the alerting rules.
+  # -------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: um-prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      # The configuration and the rules of the repository.
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/alerts.yml:/etc/prometheus/rules/alerts.yml:ro
+      # The storage of the metrics. A named volume, so the history survives a
+      # restart of the container.
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=30d"
+      - "--web.enable-lifecycle"
+    healthcheck:
+      # The readiness of the Prometheus itself: the "/-/ready" endpoint answers
+      # 200 when the TSDB is up and the rules are loaded.
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+
+  # -------------------------------------------------------------------------
+  # The Alertmanager - the destination of the alerts.
+  #
+  # It starts with the EXAMPLE receivers, so it validates the configuration
+  # and evaluates the rules, but it does not notify anybody: the webhook of
+  # the example points at a service that does not exist. A deployment replaces
+  # the file with its own receivers.
+  # -------------------------------------------------------------------------
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: um-alertmanager
+    restart: unless-stopped
+    ports:
+      - "9093:9093"
+    volumes:
+      - ./deploy/prometheus/alertmanager.example.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9093/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+          cpus: "0.5"
+
+  # -------------------------------------------------------------------------
+  # Grafana - the dashboards.
+  # -------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: um-grafana
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      # The credentials. They are REQUIRED and have no default: Grafana refuses
+      # to start without them, and a default of "admin"/"admin" would be a
+      # credential that reaches the production. The pattern is the one of the
+      # main compose file - the secret comes from the .env file, and the stack
+      # refuses to start when it is missing.
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:?The GRAFANA_ADMIN_USER must be set in the .env file}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?The GRAFANA_ADMIN_PASSWORD must be set in the .env file}"
+      # The dashboard is provisioned from the file of the repository, so the
+      # whole monitoring stack is ready without a manual import.
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/user-management-api.json"
+    volumes:
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: "0.5"
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

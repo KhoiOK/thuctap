@@ -66,6 +66,16 @@ public sealed class RequestMetricsMiddleware
             ApiMetrics.RequestsByRoute.Increment(1, ("route", route), ("status", statusClass));
             ApiMetrics.RequestDuration.Observe(stopwatch.Elapsed.TotalMilliseconds);
 
+            // The BUSINESS traffic: the requests of the users, without the scrapes of
+            // the monitoring system. The difference matters for the alerting: the
+            // rule "no successful scan for 10 minutes AND there is traffic" must
+            // not be satisfied by the Prometheus scrape itself, or the rule would
+            // always see traffic and would never fire.
+            if (!IsMonitoringRequest(context))
+            {
+                ApiMetrics.BusinessRequests.Increment(1, ("method", method));
+            }
+
             if (statusCode == StatusCodes.Status429TooManyRequests)
             {
                 // The policy name tells the operator WHICH limit was hit. The
@@ -99,4 +109,35 @@ public sealed class RequestMetricsMiddleware
             >= 500 and < 600 => "5xx",
             _ => "other"
         };
+
+    /// <summary>
+    /// True when the request comes from the monitoring system and not from a user.
+    ///
+    /// <para>
+    /// The scrapes are traffic, but they are not the traffic of the application: a
+    /// Prometheus that scrapes every 15 seconds would keep the "there is traffic"
+    /// condition of the OCR alert true for ever, and the alert would never fire.
+    /// The health probes are excluded for the same reason.
+    /// </para>
+    /// </summary>
+    /// <remarks>
+    /// The method is internal so that the tests can assert it directly. The
+    /// counter it drives is a global singleton, and the test suite runs the
+    /// classes in parallel - an assertion on the absolute value of the counter
+    /// would be flaky. The predicate itself has no state, so it is tested
+    /// directly.
+    /// </remarks>
+    internal static bool IsMonitoringRequest(HttpContext context)
+    {
+        var path = context.Request.Path.Value;
+
+        if (string.IsNullOrEmpty(path))
+        {
+            return false;
+        }
+
+        return path.Equals("/metrics", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/health/", StringComparison.OrdinalIgnoreCase)
+            || path.Equals("/health", StringComparison.OrdinalIgnoreCase);
+    }
 }
