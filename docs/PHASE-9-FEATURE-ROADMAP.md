@@ -162,7 +162,7 @@ says what it was before"*.
 | Detect the front side / the back side | ✅ **done** | the OCR service classifies the sides; `IdentityDocumentSide` |
 | Warn about a low-quality image | ✅ **done** | F-02: the quality score of the photo, computed before the OCR |
 | Check the duplicate ID number | ✅ **done** | the unique index on `(documentType, documentNumber)` of Phase 2, and the 409 of BR-11 |
-| OCR processing history | 🆕 **to implement** | see F-03 |
+| OCR processing history | ✅ **done** | F-03: the read-only history of the scans of a user, without the personal data |
 | Accept or reject the OCR result | ✅ **done** | BR-13: the result is a suggestion; the user must review it before it is saved |
 | Manage the retention period of the documents | 🆕 **to implement** | see F-07 |
 
@@ -263,12 +263,12 @@ technical one.
 | `tests/UserManagement.Api.Tests/Phase9/OcrImageQualityTests.cs` | the 10 tests of the API |
 | `tests/UserManagement.Web.Tests/ViewModel/OcrScanViewModelQualityTests.cs` | the 14 tests of the frontend |
 
-### 4.3 F-03 — The OCR processing history 🆕
+### 4.3 F-03 — The OCR processing history ✅ **done**
 
 **The gap.** `ocrExtractionResults` stores the result of a scan, and the
-`OcrCleanupService` deletes the expired ones (Phase 3). But there is **no way
-to read the history of the scans of a user**: the repository only offers
-`GetByScanIdAsync` and `GetExpiredAsync`. So the administrator cannot see
+`OcrCleanupService` deletes the expired ones (Phase 3). But there was **no way
+to read the history of the scans of a user**: the repository only offered
+`GetByScanIdAsync` and `GetExpiredAsync`. So the administrator could not see
 "this user's card was scanned four times, three times with a bad photo and
 once successfully" — which is exactly the question that arises when a
 document looks wrong.
@@ -276,12 +276,13 @@ document looks wrong.
 **The design.** A read-only history, exposed as a list under the user:
 
 ```
-GET /api/v1/users/{userId}/identity-documents/ocr-history
+GET /api/v1/users/{userId}/identity-documents/ocr/history?limit=50
 ```
 
 each entry holding: the scan id, the timestamp, the outcome (`success`,
-`unreadable`, `too_large`, `busy`, `timeout`, `unreachable`, `error`), the
-duration, the document type that was detected, and the quality level of F-02.
+`unreadable`, `too_large`, `unsupported_media`, `busy`, `timeout`,
+`unreachable`, `error`), the status, the duration, the document type, the
+quality level of F-02, the created document and the error message.
 
 **What it does NOT hold.** The recognised text and the extracted field values.
 The history is a **list of events**, not a copy of the data — the data is in
@@ -289,13 +290,47 @@ the user's record, and the history only says what happened to it. This keeps
 the retention story simple: the history is an audit trail with the same
 lifetime as the other audit data.
 
-**The index.** `{ userId: 1, scannedAtUtc: -1 }` — the same shape as the
-history of F-01.
+**The index.** `{ userId: 1, createdAt: -1 }` — the index
+`IX_OcrExtractionResults_UserId_CreatedAt` that already existed, and it serves
+the query exactly: the filter on the user and the sort by the date, in that
+order.
 
-**The implementation.** The repository gains one method
-(`GetByUserAsync`), the controller gains one endpoint, the Web gains one
-section on the Documents screen. The data already exists — this phase is
-mostly a query, an endpoint and a view.
+**The implementation.**
+
+| File | What it holds |
+|---|---|
+| `SRC/UserManagement.Api/Entities/OcrScanOutcome.cs` | the closed enumeration of the outcomes, shared with the metric |
+| `SRC/UserManagement.Api/Entities/OcrExtractionResult.cs` | the `Outcome` and the `QualityLevel` on the record |
+| `SRC/UserManagement.Api/Data/Mongo/Documents/OcrExtractionResultDocument.cs` | the same two fields, persisted |
+| `SRC/UserManagement.Api/Data/Mongo/MongoMappings.cs` | the mapping of the two fields |
+| `SRC/UserManagement.Api/Data/Mongo/Repositories/OcrExtractionResultRepository.cs` | `GetByUserAsync` — the projection that excludes the personal data |
+| `SRC/UserManagement.Api/Ocr/PaddleOcrClient.cs` | the outcome on the exceptions, so the service knows *why* a scan failed |
+| `SRC/UserManagement.Api/Services/OcrService.cs` | the persistence of the outcome + the quality, and `GetHistoryAsync` |
+| `SRC/UserManagement.Api/DTOs/Users/IdentityDocuments/OcrScanHistoryDto.cs` | the DTO of one entry |
+| `SRC/UserManagement.Api/Controllers/IdentityDocumentsOcrController.cs` | the endpoint |
+| `SRC/UserManagement.Web/Services/OcrDtos.cs` | the DTO of the frontend |
+| `SRC/UserManagement.Web/ViewModels/Users/OcrHistoryViewModel.cs` | the counters, the average, the Vietnamese labels |
+| `SRC/UserManagement.Web/Views/Users/_OcrHistory.cshtml` | the panel on the details page |
+| `tests/UserManagement.Api.Tests/Phase9/OcrScanHistoryTests.cs` | the 22 tests of the API |
+| `tests/UserManagement.Web.Tests/ViewModel/OcrHistoryViewModelTests.cs` | the 29 tests of the frontend |
+
+**The two decisions worth remembering.**
+
+*Why the outcome and not only the status.* The status says **where** the scan
+ended up ("Completed", "Failed"); the outcome says **how**. A "Failed" scan is
+a failure because the photo was blurry ("unreadable"), because the file was
+too large ("too_large"), because the engine was saturated ("busy") or because
+it could not be reached at all ("unreachable"). Those are four different
+problems with four different fixes, and without the outcome the history would
+only say "it failed" — which is useless.
+
+*Why the outcome is the same enumeration as the metric.* The values of
+`OcrScanOutcome` are the **labels** of the counter `api_ocr_scans_total`. The
+dashboard of F-04 reads the history, the operator reads the metric, and the two
+must not disagree. That is why the enumeration is a single class that both
+sides use, and why it is **closed**: an open string would let the history grow
+an unbounded number of distinct values, and every "group by" over it would
+silently create a bucket per typo.
 
 **The cost.** ~0.5 day.
 
@@ -730,7 +765,7 @@ The nine features are not independent, and the order is driven by the
 |---|---|---|---|---|---|
 | 1 | **F-07** The retention policy | the Cloudinary deletion + the retry (done) | 2 d | **The legal one** | **First** ✅ |
 | 2 | **F-04** The statistics dashboard | the OCR history (F-03) for the OCR figures | 1.5 d | High | Second |
-| 3 | **F-03** The OCR history | F-02 for the quality level (optional) | 0.5 d | High | Second |
+| 3 | **F-03** The OCR history | F-02 for the quality level (optional) | 0.5 d | High | Second ✅ |
 | 4 | **F-05** The alerting rules | the metrics (done) | 1 d | High | Third ✅ |
 | 5 | **F-01** The edit history | the audit log (done) | 1 d | High | Third |
 | 6 | **F-02** The quality warning | the OCR service (done) | 1.5 d | Medium-high | Fourth ✅ |
@@ -773,7 +808,7 @@ with no benefit, and it enlarges the surface that has to be kept secure.
 |---|---|---|---|---|
 | F-01 | The edit history of a user | A | 🆕 to implement | 1 d |
 | F-02 | The quality warning of an image | B | ✅ **done** | 1.5 d |
-| F-03 | The OCR processing history | B | 🆕 to implement | 0.5 d |
+| F-03 | The OCR processing history | B | ✅ **done** | 0.5 d |
 | F-04 | The statistics dashboard | C | 🆕 to implement | 1.5 d |
 | F-05 | The alerting rules | D | ✅ **done** | 1 d |
 | F-07 | The retention policy | B | ✅ **done** | 2 d |
@@ -783,14 +818,16 @@ with no benefit, and it enlarges the surface that has to be kept secure.
 | — | The real-time dashboard | — | ❌ rejected | — |
 | — | The message queue for the OCR | — | ❌ rejected | — |
 
-**14 features of the plan are already implemented** (the duplicates, the
+**15 features of the plan are already implemented** (the duplicates, the
 restore, the audit trail, the upload guard, the front/back detection, the OCR
 acceptance, the pagination, the sorting, the duplicate checks, the
 configuration of the limits, the retry of the background tasks, the tracking of
-the orphaned files, the counters of the OCR, and the **retention policy**).
+the orphaned files, the counters of the OCR, the **retention policy** and the
+**OCR processing history**).
 
-**The total of the eight features still to implement: ~8.5 days of work** — the
-**retention policy** (the legal one) is done, and it was 2 of the 10.5.
+**The total of the seven features still to implement: ~8 days of work** — the
+**retention policy** (the legal one) is done, and it was 2 of the 10.5; the
+**OCR history** is done too, and it was 0.5.
 
 ---
 
@@ -802,7 +839,7 @@ the orphaned files, the counters of the OCR, and the **retention policy**).
 | The classification is based on the code, not on a guess | the audit went through the controllers, the repositories, the services and the views of the system |
 | The features that already exist are recognised as such | 13 features, each with the file that proves it |
 | The features that are missing are **designed**, not just named | F-01, F-02, F-03, F-04, F-05, F-07 each have a design, the tables of the steps, the cost and the value |
-| The features that are missing are **built** | F-02 ✅, F-05 ✅, F-07 ✅ — each with its implementation, its tests and its documentation |
+| The features that are missing are **built** | F-02 ✅, F-03 ✅, F-05 ✅, F-07 ✅ — each with its implementation, its tests and its documentation |
 | The features that do not suit the business are rejected **with a reason** | §7 and §8 — 4 deferred, 2 rejected |
 | The order is justified | §9 — the dependency, the value, and why the retention policy comes first |
 | Nothing is claimed that the code does not support | every "already done" row points at a real file, a real method or a real metric |

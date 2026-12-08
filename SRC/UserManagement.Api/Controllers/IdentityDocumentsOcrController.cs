@@ -73,6 +73,37 @@ public class IdentityDocumentsOcrController : AppControllerBase
         }
     }
 
+    /// <summary>
+    /// F-03: the OCR processing history of a user, most recent first.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The history is a list of <b>events</b>: when each scan attempt happened,
+    /// how it ended, how long it took and how good the photo was. It does NOT
+    /// carry the recognised text or the extracted values - those live in the
+    /// user's record, and the history must not become a second copy of the
+    /// personal data.
+    /// </para>
+    /// <para>
+    /// The outcome is what makes it useful: "unreadable" (a bad photo),
+    /// "busy" (a saturated engine), "timeout" and "unreachable" are four
+    /// different problems with four different fixes.
+    /// </para>
+    /// </remarks>
+    [HttpGet("history", Name = "ListIdentityDocumentOcrHistory")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> History(
+        [FromRoute] Guid userId,
+        [FromQuery] int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureCallerOwns(userId);
+
+        var history = await _ocrService.GetHistoryAsync(userId, limit, cancellationToken);
+        return Ok(history);
+    }
+
     /// <summary>API-13: confirm a scan and create the identity document from it.</summary>
     [HttpPost("confirm", Name = "ConfirmIdentityDocumentOcr")]
     [Consumes("application/json")]

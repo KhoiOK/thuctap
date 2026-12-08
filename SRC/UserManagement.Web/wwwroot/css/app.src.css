@@ -910,6 +910,54 @@
     @apply mt-2 space-y-1 text-xs leading-relaxed text-ink-600 dark:text-ink-300 list-disc pl-4;
   }
 
+  /* ---------- 3b. The OCR processing history (Phase 9, F-03) ---------- */
+
+  .ocr-history-summary {
+    @apply flex flex-wrap items-center gap-x-5 gap-y-1 mb-3 text-xs text-ink-500 dark:text-ink-400;
+  }
+
+  .ocr-history-summary strong {
+    @apply font-semibold text-ink-800 dark:text-ink-200 tabular-nums;
+  }
+
+  .ocr-history-list {
+    @apply divide-y divide-surface-200 dark:divide-ink-800;
+  }
+
+  .ocr-history-item {
+    @apply flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 text-sm;
+  }
+
+  .ocr-history-type {
+    @apply font-medium text-ink-800 dark:text-ink-200;
+  }
+
+  .ocr-history-time {
+    @apply text-xs text-ink-500 dark:text-ink-400;
+  }
+
+  .ocr-history-duration {
+    @apply text-xs text-ink-500 dark:text-ink-400;
+  }
+
+  .ocr-outcome {
+    @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap;
+  }
+
+  /* The three groups that matter to the operator: it worked, it was the user's
+     fault (a bad photo), or it was our fault (the engine was busy/unreachable). */
+  .ocr-outcome-ok {
+    @apply bg-success-100 text-success-700 dark:bg-success-900/50 dark:text-success-300;
+  }
+
+  .ocr-outcome-warn {
+    @apply bg-warning-100 text-warning-700 dark:bg-warning-900/50 dark:text-warning-300;
+  }
+
+  .ocr-outcome-bad {
+    @apply bg-danger-100 text-danger-700 dark:bg-danger-900/50 dark:text-danger-300;
+  }
+
   /* ---------- 4. Inline badges next to form labels ---------- */
 
   .ocr-inline-badge {

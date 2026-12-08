@@ -51,6 +51,17 @@ public interface IOcrService
     Task<OcrPreviewResponse> PreviewAsync(
         OcrPreviewRequest request,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns the OCR processing history of a user, most recent first (Phase 9, F-03).
+    /// </summary>
+    /// <remarks>
+    /// The history is a list of events: it says what happened to each scan
+    /// attempt, and it does NOT carry the recognised text or the extracted
+    /// values. Those live in the user's record, where they belong.
+    /// </remarks>
+    Task<IReadOnlyList<OcrScanHistoryItemDto>> GetHistoryAsync(
+        Guid userId, int limit = 50, CancellationToken cancellationToken = default);
 }
 
 public class OcrService : IOcrService
@@ -189,6 +200,8 @@ public class OcrService : IOcrService
                 RawResult = System.Text.Json.JsonSerializer.Serialize(response),
                 ExtractedFields = System.Text.Json.JsonSerializer.Serialize(fields),
                 ProcessingTimeMs = processingTimeMs,
+                Outcome = OcrScanOutcome.Success,
+                QualityLevel = quality?.Level,
                 CreatedAt = startedAt,
                 ExpiresAt = startedAt.Add(_cloudinaryOptions.TemporaryImageLifetime)
             };
@@ -206,13 +219,20 @@ public class OcrService : IOcrService
         catch (OcrUnreadableException ex)
         {
             await CleanupTemporaryAsync(frontPublicId, backPublicId, cancellationToken);
-            await RecordFailureAsync(userId, scanId, documentType, frontPublicId, backPublicId, ex.Message, cancellationToken);
+            await RecordFailureAsync(
+                userId, scanId, documentType, frontPublicId, backPublicId,
+                ex.Message, ex.Outcome,
+                OcrImageQuality.FromEngine(ex.Quality)?.Level,
+                cancellationToken);
             throw;
         }
         catch (OcrUnavailableException ex)
         {
             await CleanupTemporaryAsync(frontPublicId, backPublicId, cancellationToken);
-            await RecordFailureAsync(userId, scanId, documentType, frontPublicId, backPublicId, ex.Message, cancellationToken);
+            await RecordFailureAsync(
+                userId, scanId, documentType, frontPublicId, backPublicId,
+                ex.Message, ex.Outcome, qualityLevel: null,
+                cancellationToken);
             throw;
         }
         catch
@@ -470,6 +490,81 @@ public class OcrService : IOcrService
 
         return IdentityDocumentService.MapToDto(doc);
     }
+
+    // =================== the history (F-03) ===================
+
+    /// <summary>
+    /// Returns the OCR processing history of a user, most recent first (Phase 9, F-03).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The history is a list of <b>events</b>, not a copy of the data: it says
+    /// what happened to each scan attempt, and it does NOT carry the recognised
+    /// text or the extracted values. Those live in the user's record.
+    /// </para>
+    /// <para>
+    /// The outcome is what makes the history useful. Without it, every failure
+    /// would read the same: "it failed". With it, the administrator can tell a
+    /// bad photo ("unreadable") from a saturated engine ("busy") from a network
+    /// problem ("unreachable") - and those have completely different fixes.
+    /// </para>
+    /// </remarks>
+    public async Task<IReadOnlyList<OcrScanHistoryItemDto>> GetHistoryAsync(
+        Guid userId, int limit = 50, CancellationToken cancellationToken = default)
+    {
+        await EnsureUserExistsAsync(userId, cancellationToken);
+
+        // The limit is bounded: the history is a screen, not an export. A user
+        // with a thousand scans must not be able to make the API build a
+        // thousand-item response.
+        var capped = Math.Clamp(limit, 1, 200);
+
+        var scans = await _scans.GetByUserAsync(userId, capped, cancellationToken);
+
+        return scans.Select(MapToHistoryDto).ToList();
+    }
+
+    /// <summary>
+    /// Maps a scan record to its history entry.
+    /// </summary>
+    /// <remarks>
+    /// The outcome of an OLD record - one written before the outcome was
+    /// persisted - is derived from the status. It is a fallback, not the
+    /// source of truth: it cannot tell "unreadable" from "busy", but it can
+    /// still tell a success from a failure.
+    /// </remarks>
+    private static OcrScanHistoryItemDto MapToHistoryDto(OcrExtractionResult scan)
+    {
+        // The outcome of an OLD record - one written before the outcome was
+        // persisted - is derived from the status. It is a fallback, not the
+        // source of truth: it cannot tell "unreadable" from "busy", but it can
+        // still tell a success from a failure.
+        var outcome = OcrScanOutcome.IsKnown(scan.Outcome)
+            ? scan.Outcome!
+            : DeriveOutcomeFromStatus(scan.Status);
+
+        return new OcrScanHistoryItemDto(
+            scan.ScanId,
+            scan.CreatedAt,
+            outcome,
+            scan.Status.ToString(),
+            scan.ProcessingTimeMs,
+            scan.DocumentType,
+            scan.QualityLevel,
+            scan.DocumentId,
+            scan.ErrorMessage);
+    }
+
+    /// <summary>
+    /// Derives an outcome from the status of a record written before the
+    /// outcome was persisted.
+    /// </summary>
+    private static string DeriveOutcomeFromStatus(OcrScanStatus status) => status switch
+    {
+        OcrScanStatus.Completed or OcrScanStatus.Confirmed => OcrScanOutcome.Success,
+        _ => OcrScanOutcome.Error
+    };
+
     // =================== helpers ===================
 
     private async Task EnsureUserExistsAsync(Guid userId, CancellationToken cancellationToken)
@@ -641,8 +736,18 @@ public class OcrService : IOcrService
     }
 
     /// <summary>
-    /// Stores a failed scan so the attempt is auditable (BR-13).
+    /// Stores a failed scan so the attempt is auditable (BR-13, F-03).
     /// </summary>
+    /// <param name="outcome">
+    /// Why the scan failed. It is the reason, not the state: "unreadable",
+    /// "too_large", "busy", "timeout", "unreachable" or "error". Without it the
+    /// history would only say "it failed", and the administrator would have no
+    /// way to tell a bad photo from a saturated engine.
+    /// </param>
+    /// <param name="qualityLevel">
+    /// The level of the photo, when the engine measured it. It is what turns
+    /// "the scan failed" into "the scan failed because the photo was blurry".
+    /// </param>
     private async Task RecordFailureAsync(
         Guid userId,
         Guid scanId,
@@ -650,6 +755,8 @@ public class OcrService : IOcrService
         string? frontPublicId,
         string? backPublicId,
         string errorMessage,
+        string outcome,
+        string? qualityLevel,
         CancellationToken cancellationToken)
     {
         try
@@ -664,6 +771,8 @@ public class OcrService : IOcrService
                 FrontImagePublicId = frontPublicId,
                 BackImagePublicId = backPublicId,
                 ErrorMessage = errorMessage.Length > 1000 ? errorMessage[..1000] : errorMessage,
+                Outcome = outcome,
+                QualityLevel = qualityLevel,
                 CreatedAt = _time.GetUtcNow().UtcDateTime,
                 ExpiresAt = _time.GetUtcNow().UtcDateTime.Add(_cloudinaryOptions.TemporaryImageLifetime)
             }, cancellationToken: cancellationToken);

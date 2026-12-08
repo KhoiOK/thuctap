@@ -527,8 +527,8 @@ enough, a sharded database is cost without benefit.
 
 | Decision | Count | Which |
 |---|---|---|
-| Already implemented | **16** | the OCR preview/confirm flow, the soft delete + restore, the audit log, the rate limiting, the metrics, the health probes, the correlation id, the idempotency, the file-storage reconciliation, the role model, the upload guard, the Docker images, the CI pipeline, the **retention policy** (F-07), the **alerting rules** (F-05) and the **image-quality warning** (F-02) |
-| **To implement** | **3** | F-01 the edit history, F-03 the OCR history, F-04 the statistics dashboard — each with a design, the step table, the cost and the value in `docs/PHASE-9-FEATURE-ROADMAP.md` |
+| Already implemented | **17** | the OCR preview/confirm flow, the soft delete + restore, the audit log, the rate limiting, the metrics, the health probes, the correlation id, the idempotency, the file-storage reconciliation, the role model, the upload guard, the Docker images, the CI pipeline, the **retention policy** (F-07), the **alerting rules** (F-05), the **image-quality warning** (F-02) and the **OCR processing history** (F-03) |
+| **To implement** | **2** | F-01 the edit history and F-04 the statistics dashboard — each with a design, the step table, the cost and the value in `docs/PHASE-9-FEATURE-ROADMAP.md` |
 | **Deferred** | **4** | F-08 the export with authorisation, F-09 the bulk import, the multi-tenancy, and one more — each with the reason it is valid but not now |
 | **Rejected** | **2** | the real-time dashboard (the WebSocket push), the message queue for the OCR |
 
@@ -684,6 +684,65 @@ feature is an addition to the response, never a new requirement of the engine.
 **The tests** — 18 in the OCR service (`test_phase9.py`, on synthetic images:
 sharp, blurred, dark, flat and small cards), 10 in the API and 14 in the
 frontend.
+
+### 9.4 F-03 — the OCR processing history ✅ implemented
+
+The scan records existed and were auditable one by one, but there was no way to
+read them as a series. The administrator could not see "this user's card was
+scanned four times, three of them with a bad photo" — which is exactly the
+question that arises when a document looks wrong.
+
+The history is now a read-only list of **events** under the user:
+
+```
+GET /api/v1/users/{userId}/identity-documents/ocr/history?limit=50
+```
+
+**What it holds:** the scan id, the timestamp, the outcome, the status, the
+duration, the document type, the quality level of F-02, the created document
+and the error message.
+
+**What it does NOT hold:** the recognised text, the extracted values, the
+temporary image ids. The history is a list of events, not a second copy of the
+data — the data is in the user's record, where it belongs. The repository
+projection excludes those fields, so the guarantee is enforced by the query and
+not only by the DTO.
+
+**The outcome, and why it is not the status.** The status says **where** the
+scan ended up ("Completed", "Failed"); the outcome says **how**. A failed scan
+is a failure because the photo was blurry ("unreadable"), because the file was
+too large ("too_large"), because the engine was saturated ("busy") or because it
+could not be reached at all ("unreachable"). Those are four different problems
+with four different fixes, and without the outcome the history would only say
+"it failed" — which is useless.
+
+The outcome is the **same closed enumeration as the label of the metric**
+`api_ocr_scans_total`. The dashboard of F-04 reads the history, the operator
+reads the metric, and the two must not disagree. That is why the enumeration is
+a single class that both sides use, and why it is closed: an open string would
+let the history grow an unbounded number of distinct values, and every "group
+by" over it would silently create a bucket per typo.
+
+**The old records.** The outcome was added to the schema in this phase, so the
+records written before it have no outcome. They do not break the history: the
+outcome is derived from the status as a fallback. The fallback cannot tell
+"unreadable" from "busy", but it can still tell a success from a failure.
+
+| Piece | Where |
+|---|---|
+| The enumeration | `SRC/UserManagement.Api/Entities/OcrScanOutcome.cs` — shared with the metric |
+| The persistence | `OcrExtractionResult.cs`, `OcrExtractionResultDocument.cs`, `MongoMappings.cs` — the `Outcome` and the `QualityLevel` |
+| The query | `OcrExtractionResultRepository.GetByUserAsync` — the projection that excludes the personal data, served by the index `IX_OcrExtractionResults_UserId_CreatedAt` |
+| The reason of a failure | `PaddleOcrClient.cs` — the outcome travels on the exceptions, so the service knows *why* a scan failed |
+| The service | `OcrService.cs` — the persistence of the outcome + the quality, and `GetHistoryAsync` |
+| The API | `IdentityDocumentsOcrController.cs` — the endpoint; `OcrScanHistoryDto.cs` — the DTO |
+| The frontend | `OcrDtos.cs`, `OcrHistoryViewModel.cs`, `_OcrHistory.cshtml` — the panel, the counters, the Vietnamese labels |
+
+**The tests** — 22 in the API (the enumeration stays closed, the outcome is
+persisted on success and on failure, the quality level is persisted, the limit
+is respected, an absurd limit is clamped, an unknown user is a 404, an old
+record without an outcome still reads, and **the history never carries the
+personal data**), 4 more over the real HTTP pipeline, and 29 in the frontend.
 
 ---
 
@@ -1010,9 +1069,9 @@ new optional fields.
 | 1 | ~~**F-07 — the retention policy**~~ | 2 d | ✅ **done** — the legal obligation is now a mechanism: `RetentionService`, the background job, the preview/run endpoints, 21 tests |
 | 2 | ~~**F-05 — the alerting rules**~~ | 1 d | ✅ **done** — 10 rules, a dashboard, the monitoring stack and a validator that runs in the CI; 22 tests |
 | 3 | ~~**F-02 — the image-quality warning**~~ | 1.5 d | ✅ **done** — the quality is measured before the OCR and shown as an advisory badge; it never blocks a scan |
-| 4 | **F-04 — the statistics dashboard** | 1.5 d | the metrics are already collected — a dashboard is just a view over them |
-| 5 | **F-01 — the edit history** | 1 d | the audit log already records the events; this surfaces them in the UI |
-| 6 | **F-03 — the OCR processing history** | 0.5 d | the scan records already exist |
+| 4 | ~~**F-03 — the OCR processing history**~~ | 0.5 d | ✅ **done** — the read-only history of the scans of a user, with the outcome that says *why* a scan failed, and without the personal data |
+| 5 | **F-04 — the statistics dashboard** | 1.5 d | the metrics are already collected — a dashboard is just a view over them |
+| 6 | **F-01 — the edit history** | 1 d | the audit log already records the events; this surfaces them in the UI |
 | 7 | **F-08 / F-09 — the export and the bulk import** | 4.5 d | only when the operator count justifies them |
 
 ### F.4 The one thing to do first

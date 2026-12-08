@@ -1,0 +1,74 @@
+@model UserManagement.Web.ViewModels.Users.OcrHistoryViewModel
+
+@*
+    F-03: the OCR processing history of a user.
+
+    The history is a list of EVENTS: it says what happened to each scan attempt.
+    It never shows the recognised text or the extracted values - those live in
+    the user's record, and this panel must not become a second copy of the
+    personal data.
+
+    The outcome is the point of the panel: without it, every failure would read
+    the same, and the administrator could not tell a bad photo from a saturated
+    engine from a network problem.
+*@
+
+@if (!Model.IsEmpty)
+{
+    <section class="card">
+        <div class="card-header">
+            <h2 class="card-title flex items-center gap-2">
+                <svg class="w-4 h-4 text-brand-600 dark:text-brand-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/></svg>
+                Lịch sử quét tự động
+                <span class="badge badge-neutral">@Model.Items.Count</span>
+            </h2>
+        </div>
+
+        <div class="card-body">
+            <div class="ocr-history-summary">
+                <span class="ocr-history-stat">
+                    <strong>@Model.SuccessCount</strong> thành công
+                </span>
+                <span class="ocr-history-stat">
+                    <strong>@Model.FailureCount</strong> thất bại
+                </span>
+                @if (Model.AverageDurationMs is { } avg)
+                {
+                    <span class="ocr-history-stat">
+                        <strong>@avg</strong> ms trung bình
+                    </span>
+                }
+            </div>
+
+            <ul class="ocr-history-list">
+                @foreach (var item in Model.Items)
+                {
+                    <li class="ocr-history-item">
+                        <span class="@UserManagement.Web.ViewModels.Users.OcrHistoryViewModel.OutcomeBadgeClass(item.Outcome)">
+                            @UserManagement.Web.ViewModels.Users.OcrHistoryViewModel.OutcomeLabel(item.Outcome)
+                        </span>
+
+                        <span class="ocr-history-type">@UserManagement.Web.ViewModels.Users.OcrHistoryViewModel.DocumentTypeLabel(item.DocumentType)</span>
+
+                        <span class="ocr-history-time tabular-nums">
+                            @item.ScannedAtUtc.ToLocalTime().ToString("dd/MM/yyyy HH:mm")
+                        </span>
+
+                        @if (item.ProcessingTimeMs is { } ms)
+                        {
+                            <span class="ocr-history-duration tabular-nums">@ms ms</span>
+                        }
+
+                        @if (!string.IsNullOrEmpty(item.QualityLevel))
+                        {
+                            <span class="@UserManagement.Web.ViewModels.Users.OcrHistoryViewModel.QualityBadgeClass(item.QualityLevel)">
+                                @UserManagement.Web.ViewModels.Users.OcrHistoryViewModel.QualityLabel(item.QualityLevel)
+                            </span>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    </section>
+}

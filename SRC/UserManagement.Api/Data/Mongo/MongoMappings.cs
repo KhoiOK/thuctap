@@ -172,6 +172,8 @@ public static class MongoMappings
         ExtractedFields = result.ExtractedFields,
         ProcessingTimeMs = result.ProcessingTimeMs,
         ErrorMessage = result.ErrorMessage,
+        Outcome = result.Outcome,
+        QualityLevel = result.QualityLevel,
         CreatedAt = ToUtc(result.CreatedAt),
         ExpiresAt = result.ExpiresAt is null ? null : ToUtc(result.ExpiresAt.Value)
     };
@@ -190,6 +192,8 @@ public static class MongoMappings
         ExtractedFields = document.ExtractedFields,
         ProcessingTimeMs = document.ProcessingTimeMs,
         ErrorMessage = document.ErrorMessage,
+        Outcome = document.Outcome,
+        QualityLevel = document.QualityLevel,
         CreatedAt = document.CreatedAt,
         ExpiresAt = document.ExpiresAt
     };

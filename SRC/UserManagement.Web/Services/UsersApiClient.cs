@@ -66,6 +66,16 @@ public interface IUsersApiClient
     Task<ApiResult> DeleteDocumentAsync(Guid userId, Guid documentId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The OCR processing history of a user, most recent first (Phase 9, F-03).
+    /// </summary>
+    /// <remarks>
+    /// It is a list of <b>events</b>: it says what happened to each scan attempt,
+    /// and it does NOT carry the recognised text or the extracted values.
+    /// </remarks>
+    Task<ApiResult<IReadOnlyList<OcrScanHistoryItemDto>>> GetOcrHistoryAsync(
+        Guid userId, int limit = 50, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Streams an identity document image (front/back). The MVC image proxy uses this to
     /// relay bytes from the API to the browser. Returns <c>null</c> if the API returns
     /// 404 or any non-2xx response.
@@ -305,6 +315,18 @@ public class UsersApiClient : IUsersApiClient
         var response = await SendNoBodyAsync(HttpMethod.Delete, $"api/v1/users/{userId}/identity-documents/{documentId}", cancellationToken);
         return await ReadNoBodyAsync(response);
     }
+
+    /// <summary>
+    /// The OCR processing history of a user, most recent first (Phase 9, F-03).
+    /// </summary>
+    /// <remarks>
+    /// It is a list of <b>events</b>: it says what happened to each scan attempt,
+    /// and it does NOT carry the recognised text or the extracted values.
+    /// </remarks>
+    public Task<ApiResult<IReadOnlyList<OcrScanHistoryItemDto>>> GetOcrHistoryAsync(
+        Guid userId, int limit = 50, CancellationToken cancellationToken = default)
+        => GetJsonAsync<IReadOnlyList<OcrScanHistoryItemDto>>(
+            $"api/v1/users/{userId}/identity-documents/ocr/history?limit={limit}", cancellationToken);
 
     public async Task<HttpResponseMessage?> GetDocumentImageAsync(
         Guid userId, Guid documentId, string side,

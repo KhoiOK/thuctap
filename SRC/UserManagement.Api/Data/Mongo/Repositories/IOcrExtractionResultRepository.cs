@@ -26,6 +26,19 @@ public interface IOcrExtractionResultRepository
     /// </summary>
     Task<IReadOnlyList<OcrExtractionResult>> GetExpiredAsync(DateTime nowUtc, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Returns the scan history of a user, most recent first (Phase 9, F-03).
+    /// </summary>
+    /// <remarks>
+    /// The history is a list of events, so the raw result and the extracted fields
+    /// are NOT projected: they are large and they hold personal data, and the
+    /// history only needs to say what happened to each attempt.
+    /// </remarks>
+    /// <param name="userId">The owner of the scans.</param>
+    /// <param name="limit">The maximum number of entries to return.</param>
+    Task<IReadOnlyList<OcrExtractionResult>> GetByUserAsync(
+        Guid userId, int limit = 50, CancellationToken cancellationToken = default);
+
     /// <summary>Deletes every scan record of the given user.</summary>
     Task DeleteByUserAsync(Guid userId, IClientSessionHandle? session = null, CancellationToken cancellationToken = default);
 

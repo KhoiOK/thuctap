@@ -129,6 +129,7 @@ Quy ước:
 | 15 | GET | `/admin/file-storage/queue-status` | Trạng thái hàng đợi xóa file (chỉ Admin) — Phase 6 |
 | 16 | GET | `/admin/retention/preview` | Xem trước chính sách lưu giữ dữ liệu (chỉ Admin) — F-07 |
 | 17 | POST | `/admin/retention/purge` | Chạy xóa ảnh giấy tờ quá hạn lưu giữ (chỉ Admin) — F-07 |
+| 18 | GET | `/users/{userId}/identity-documents/ocr/history` | Lịch sử quét OCR của user (read-only, không chứa PII) — F-03 |
 
 ### D. Giám sát (Phase 8) — KHÔNG cần token
 
@@ -142,6 +143,7 @@ Quy ước:
 > API-12, API-12b, API-13 được đặc tả chi tiết trong `docs/OCR-Cloudinary-Spec.md` §5.
 > API-14, API-15 được đặc tả chi tiết trong `docs/PHASE-6-FILE-STORAGE.md` §3.3.
 > API-16, API-17 được đặc tả chi tiết trong `docs/PHASE-9-FEATURE-ROADMAP.md` §4.4.
+> API-18 được đặc tả chi tiết trong `docs/PHASE-9-FEATURE-ROADMAP.md` §4.3.
 > Nhóm A được đặc tả chi tiết trong `docs/PHASE-1-SECURITY.md` §4.
 > Nhóm D được đặc tả chi tiết trong `docs/PHASE-8-DEVOPS.md` §6.8.
 >

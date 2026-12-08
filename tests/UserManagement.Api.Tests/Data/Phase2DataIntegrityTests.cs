@@ -442,6 +442,9 @@ public class Phase2DataIntegrityTests : MongoTestBase
         public Task<IReadOnlyList<OcrExtractionResult>> GetExpiredAsync(DateTime nowUtc, CancellationToken cancellationToken = default)
             => _inner.GetExpiredAsync(nowUtc, cancellationToken);
 
+        public Task<IReadOnlyList<OcrExtractionResult>> GetByUserAsync(Guid userId, int limit = 50, CancellationToken cancellationToken = default)
+            => _inner.GetByUserAsync(userId, limit, cancellationToken);
+
         public Task<long> CountAsync(CancellationToken cancellationToken = default)
             => _inner.CountAsync(cancellationToken);
     }

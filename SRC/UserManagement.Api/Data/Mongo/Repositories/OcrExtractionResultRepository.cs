@@ -73,6 +73,44 @@ public sealed class OcrExtractionResultRepository : IOcrExtractionResultReposito
         return documents.Select(d => d.ToEntity()).ToList();
     }
 
+    public async Task<IReadOnlyList<OcrExtractionResult>> GetByUserAsync(
+        Guid userId, int limit = 50, CancellationToken cancellationToken = default)
+    {
+        // The index IX_OcrExtractionResults_UserId_CreatedAt serves this query
+        // exactly: the filter on the user and the sort by the date, in that order.
+        var filter = Builders<OcrExtractionResultDocument>.Filter.Eq(o => o.UserId, userId);
+
+        // The projection is deliberate. The history is a list of events, and the
+        // raw result + the extracted fields are exactly what it must NOT carry:
+        // they are large, they hold personal data, and the history only needs to
+        // say what happened to each attempt. It also keeps the read cheap -
+        // the raw JSON of a scan can be tens of kilobytes.
+        var projection = Builders<OcrExtractionResultDocument>.Projection.Expression(o => new OcrExtractionResultDocument
+        {
+            Id = o.Id,
+            UserId = o.UserId,
+            ScanId = o.ScanId,
+            DocumentType = o.DocumentType,
+            Status = o.Status,
+            DocumentId = o.DocumentId,
+            ProcessingTimeMs = o.ProcessingTimeMs,
+            ErrorMessage = o.ErrorMessage,
+            Outcome = o.Outcome,
+            QualityLevel = o.QualityLevel,
+            CreatedAt = o.CreatedAt,
+            ExpiresAt = o.ExpiresAt
+        });
+
+        var documents = await _scans
+            .Find(filter)
+            .SortByDescending(o => o.CreatedAt)
+            .Project(projection)
+            .Limit(limit)
+            .ToListAsync(cancellationToken);
+
+        return documents.Select(d => d.ToEntity()).ToList();
+    }
+
     public async Task DeleteByUserAsync(Guid userId, IClientSessionHandle? session = null, CancellationToken cancellationToken = default)
     {
         var filter = Builders<OcrExtractionResultDocument>.Filter.Eq(o => o.UserId, userId);

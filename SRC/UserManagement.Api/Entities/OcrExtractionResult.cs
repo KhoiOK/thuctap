@@ -38,6 +38,41 @@ public class OcrExtractionResult
 
     public string? ErrorMessage { get; set; }
 
+    /// <summary>
+    /// The outcome of the scan, as a closed enumeration (Phase 9, F-03).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The <see cref="OcrScanStatus"/> says WHERE the scan ended up ("completed",
+    /// "failed", "confirmed") - it is the state of the record. The outcome says
+    /// HOW the scan ended: it is the reason of a failure.
+    /// </para>
+    /// <para>
+    /// The two are not redundant. A "failed" scan is a failure because the photo
+    /// was blurry ("unreadable"), because the file was too large ("too_large"),
+    /// because the engine was saturated ("busy") or because it could not be
+    /// reached at all ("unreachable"). Those are four different problems with
+    /// four different fixes, and without the outcome the history only says
+    /// "it failed" - which is useless.
+    /// </para>
+    /// <para>
+    /// The values are the SAME closed enumeration as the metric
+    /// <c>api_ocr_scans_total</c>, so the two can be compared directly.
+    /// </para>
+    /// </remarks>
+    public string? Outcome { get; set; }
+
+    /// <summary>
+    /// The quality level of the photo (Phase 9, F-02, read by F-03).
+    /// </summary>
+    /// <remarks>
+    /// It is the level ("good", "acceptable", "poor", "unusable") and NOT the
+    /// score: a level is a closed enumeration, so it can be counted and grouped
+    /// without creating one bucket per scan. The detail of the measurement
+    /// lives in <see cref="RawResult"/>.
+    /// </remarks>
+    public string? QualityLevel { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>

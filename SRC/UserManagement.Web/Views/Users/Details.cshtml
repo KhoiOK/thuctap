@@ -300,6 +300,12 @@
     </div>
 </section>
 
+@* ================= OCR processing history (Phase 9, F-03) ================= *@
+@if (Model.OcrHistory is { IsEmpty: false })
+{
+    @await Html.PartialAsync("_OcrHistory", Model.OcrHistory)
+}
+
 @functions {
     string DocTypeDisplay(string type) => type switch
     {

@@ -55,6 +55,20 @@ public sealed class OcrExtractionResultDocument
 
     public string? ErrorMessage { get; set; }
 
+    /// <summary>
+    /// The outcome of the scan: "success", "unreadable", "too_large", "busy",
+    /// "timeout", "unreachable" or "error". See
+    /// <see cref="UserManagement.Api.Entities.OcrExtractionResult.Outcome"/>.
+    /// </summary>
+    public string? Outcome { get; set; }
+
+    /// <summary>
+    /// The quality level of the photo: "good", "acceptable", "poor" or
+    /// "unusable". See
+    /// <see cref="UserManagement.Api.Entities.OcrExtractionResult.QualityLevel"/>.
+    /// </summary>
+    public string? QualityLevel { get; set; }
+
     public DateTime CreatedAt { get; set; }
 
     /// <summary>When the temporary images expire and must be cleaned up (BR-15).</summary>

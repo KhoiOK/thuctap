@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using UserManagement.Api.Entities;
 using UserManagement.Api.Observability;
 
 namespace UserManagement.Api.Ocr;
@@ -10,10 +11,23 @@ namespace UserManagement.Api.Ocr;
 /// The API layer turns this into HTTP 503 so the user can still enter the data manually
 /// (OCR is optional, never a precondition for saving).
 /// </summary>
+/// <remarks>
+/// The exception carries the <b>outcome</b> of the scan (Phase 9, F-03): "busy",
+/// "timeout", "unreachable" or "error". Those are four different problems with
+/// four different fixes, and the history of the scans has to be able to tell them
+/// apart - otherwise it only says "it failed", which is useless.
+/// </remarks>
 public class OcrUnavailableException : Exception
 {
     public OcrUnavailableException(string message) : base(message) { }
+
     public OcrUnavailableException(string message, Exception inner) : base(message, inner) { }
+
+    /// <summary>
+    /// The outcome of the scan. One of the values of
+    /// <see cref="UserManagement.Api.Entities.OcrScanOutcome"/>.
+    /// </summary>
+    public string Outcome { get; init; } = OcrScanOutcome.Error;
 }
 
 /// <summary>
@@ -41,6 +55,12 @@ public class OcrUnreadableException : Exception
     /// engine is older, or when it did not measure the quality.
     /// </summary>
     public PaddleOcrQuality? Quality { get; }
+
+    /// <summary>
+    /// The outcome of the scan (Phase 9, F-03). One of the values of
+    /// <see cref="UserManagement.Api.Entities.OcrScanOutcome"/>.
+    /// </summary>
+    public string Outcome { get; init; } = OcrScanOutcome.Unreadable;
 }
 
 /// <summary>
@@ -151,15 +171,21 @@ public class PaddleOcrClient : IPaddleOcrClient
             }
             catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
             {
-                ApiMetrics.OcrScans.Increment(1, ("outcome", "timeout"));
+                ApiMetrics.OcrScans.Increment(1, ("outcome", OcrScanOutcome.Timeout));
                 ApiMetrics.OcrScanDuration.Observe(started.Elapsed.TotalMilliseconds);
-                throw new OcrUnavailableException("Dịch vụ quét tự động không phản hồi trong thời gian cho phép.", ex);
+                throw new OcrUnavailableException("Dịch vụ quét tự động không phản hồi trong thời gian cho phép.", ex)
+                {
+                    Outcome = OcrScanOutcome.Timeout
+                };
             }
             catch (HttpRequestException ex)
             {
-                ApiMetrics.OcrScans.Increment(1, ("outcome", "unreachable"));
+                ApiMetrics.OcrScans.Increment(1, ("outcome", OcrScanOutcome.Unreachable));
                 ApiMetrics.OcrScanDuration.Observe(started.Elapsed.TotalMilliseconds);
-                throw new OcrUnavailableException("Không thể kết nối tới dịch vụ quét tự động.", ex);
+                throw new OcrUnavailableException("Không thể kết nối tới dịch vụ quét tự động.", ex)
+                {
+                    Outcome = OcrScanOutcome.Unreachable
+                };
             }
 
             // Only the timing and the size of the response are logged - never the images
@@ -199,7 +225,10 @@ public class PaddleOcrClient : IPaddleOcrClient
                 // must say WHY the scan failed, not only that it failed.
                 var quality = TryReadQuality(body);
                 var message = TryReadError(body) ?? "Không nhận dạng được vùng chữ trên ảnh giấy tờ.";
-                throw new OcrUnreadableException(message, quality);
+                throw new OcrUnreadableException(message, quality)
+                {
+                    Outcome = OcrScanOutcome.Unreadable
+                };
             }
 
             if (response.StatusCode == HttpStatusCode.RequestEntityTooLarge)
@@ -208,7 +237,10 @@ public class PaddleOcrClient : IPaddleOcrClient
                 // The message names the limit, so the user knows what to change.
                 var message = TryReadError(body)
                     ?? "Ảnh tải lên quá lới. Vui lòng chụp lại với kích thước nhờ hơn.";
-                throw new OcrUnreadableException(message);
+                throw new OcrUnreadableException(message)
+                {
+                    Outcome = OcrScanOutcome.TooLarge
+                };
             }
 
             if (response.StatusCode == HttpStatusCode.UnsupportedMediaType)
@@ -216,7 +248,10 @@ public class PaddleOcrClient : IPaddleOcrClient
                 // The file is not a real image, whatever the client declared.
                 var message = TryReadError(body)
                     ?? "Tệp tải lên không phải là ảnh hợp lệ.";
-                throw new OcrUnreadableException(message);
+                throw new OcrUnreadableException(message)
+                {
+                    Outcome = OcrScanOutcome.UnsupportedMedia
+                };
             }
 
             if ((int)response.StatusCode >= 500)
@@ -228,15 +263,24 @@ public class PaddleOcrClient : IPaddleOcrClient
                 {
                     var busy = TryReadError(body);
                     throw new OcrUnavailableException(
-                        busy ?? "Dịch vụ quét tự động đang quá tải, vui lòng thử lại sau.");
+                        busy ?? "Dịch vụ quét tự động đang quá tải, vui lòng thử lại sau.")
+                    {
+                        Outcome = OcrScanOutcome.Busy
+                    };
                 }
 
-                throw new OcrUnavailableException("Dịch vụ quét tự động đang gặp sự cố.");
+                throw new OcrUnavailableException("Dịch vụ quét tự động đang gặp sự cố.")
+                {
+                    Outcome = OcrScanOutcome.Error
+                };
             }
 
             if (!response.IsSuccessStatusCode)
             {
-                throw new OcrUnavailableException($"Dịch vụ quét tự động trả về mã {(int)response.StatusCode}.");
+                throw new OcrUnavailableException($"Dịch vụ quét tự động trả về mã {(int)response.StatusCode}.")
+                {
+                    Outcome = OcrScanOutcome.Error
+                };
             }
 
             PaddleOcrResponse? payload;
@@ -247,19 +291,28 @@ public class PaddleOcrClient : IPaddleOcrClient
             catch (JsonException ex)
             {
                 _logger.LogWarning(ex, "OCR service returned a malformed payload.");
-                throw new OcrUnavailableException("Dịch vụ quét tự động trả về dữ liệu không hợp lệ.", ex);
+                throw new OcrUnavailableException("Dịch vụ quét tự động trả về dữ liệu không hợp lệ.", ex)
+                {
+                    Outcome = OcrScanOutcome.Error
+                };
             }
 
             if (payload is null)
             {
-                throw new OcrUnavailableException("Dịch vụ quét tự động trả về phản hồi rỗng.");
+                throw new OcrUnavailableException("Dịch vụ quét tự động trả về phản hồi rỗng.")
+                {
+                    Outcome = OcrScanOutcome.Error
+                };
             }
 
             if (!payload.Success)
             {
                 throw new OcrUnreadableException(
                     payload.Error ?? "Không nhận dạng được thông tin trên ảnh giấy tờ.",
-                    payload.Quality);
+                    payload.Quality)
+                {
+                    Outcome = OcrScanOutcome.Unreadable
+                };
             }
 
             return payload;
@@ -277,14 +330,14 @@ public class PaddleOcrClient : IPaddleOcrClient
     /// </remarks>
     private static string OutcomeOf(HttpStatusCode statusCode) => statusCode switch
     {
-        HttpStatusCode.OK => "success",
-        HttpStatusCode.UnprocessableEntity => "unreadable",
-        HttpStatusCode.BadRequest => "unreadable",
-        HttpStatusCode.RequestEntityTooLarge => "too_large",
-        HttpStatusCode.UnsupportedMediaType => "unsupported_media",
-        HttpStatusCode.ServiceUnavailable => "busy",
-        _ when (int)statusCode >= 500 => "error",
-        _ => "error"
+        HttpStatusCode.OK => OcrScanOutcome.Success,
+        HttpStatusCode.UnprocessableEntity => OcrScanOutcome.Unreadable,
+        HttpStatusCode.BadRequest => OcrScanOutcome.Unreadable,
+        HttpStatusCode.RequestEntityTooLarge => OcrScanOutcome.TooLarge,
+        HttpStatusCode.UnsupportedMediaType => OcrScanOutcome.UnsupportedMedia,
+        HttpStatusCode.ServiceUnavailable => OcrScanOutcome.Busy,
+        _ when (int)statusCode >= 500 => OcrScanOutcome.Error,
+        _ => OcrScanOutcome.Error
     };
 
     public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken)

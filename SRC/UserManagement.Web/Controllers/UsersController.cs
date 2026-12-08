@@ -276,6 +276,28 @@ public class UsersController : Controller
         {
             vm.ErrorMessage = ex.Message;
         }
+
+        // The OCR processing history (Phase 9, F-03). It is a convenience, not a
+        // precondition: when it cannot be loaded, the page still shows the
+        // documents. The failure is only logged - a broken history must never
+        // hide the profile of the user.
+        try
+        {
+            var history = await _api.GetOcrHistoryAsync(id, 20, cancellationToken);
+            if (history.IsSuccess && history.Value is not null)
+            {
+                vm.OcrHistory = new OcrHistoryViewModel { Items = history.Value };
+            }
+            else if (history.StatusCode != 404)
+            {
+                _logger.LogWarning("Could not load the OCR history of user {UserId}: {Message}", id, history.GetDisplayMessage());
+            }
+        }
+        catch (ApiTransportException ex)
+        {
+            _logger.LogWarning(ex, "Transport error while loading the OCR history of user {UserId}.", id);
+        }
+
         return View(vm);
     }
 

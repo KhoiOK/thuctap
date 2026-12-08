@@ -255,6 +255,45 @@ public class DocumentsController : Controller
         return View("Form", vm);
     }
 
+    // =================== F-03: OCR processing history ===================
+
+    /// <summary>
+    /// The OCR processing history of a user, most recent first (Phase 9, F-03).
+    /// </summary>
+    /// <remarks>
+    /// It is a list of <b>events</b>: it says what happened to each scan attempt,
+    /// and it does NOT carry the recognised text or the extracted values.
+    /// </remarks>
+    [HttpGet("OcrHistory")]
+    public async Task<IActionResult> OcrHistory(Guid userId, [FromQuery] int limit = 50, CancellationToken cancellationToken = default)
+    {
+        var vm = new OcrHistoryViewModel();
+        try
+        {
+            var result = await _api.GetOcrHistoryAsync(userId, limit, cancellationToken);
+            if (result.IsSuccess && result.Value is not null)
+            {
+                vm.Items = result.Value;
+            }
+            else if (result.StatusCode == 404)
+            {
+                TempData["Error"] = "Người dùng không tồn tại hoặc đã bị xóa.";
+                return RedirectToAction("Index", "Users");
+            }
+            else
+            {
+                // The history is a convenience, not a precondition: when it cannot be
+                // loaded, the page still shows the documents. The error is only logged.
+                _logger.LogWarning("Could not load the OCR history of user {UserId}: {Message}", userId, result.GetDisplayMessage());
+            }
+        }
+        catch (ApiTransportException ex)
+        {
+            _logger.LogWarning(ex, "Transport error while loading the OCR history of user {UserId}.", userId);
+        }
+        return Json(vm);
+    }
+
     // =================== SCR-05: Delete ===================
     [HttpPost("Delete/{documentId:guid}")]
     [ValidateAntiForgeryToken]

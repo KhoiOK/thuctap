@@ -67,3 +67,42 @@ public sealed record OcrPreviewResponseDto(
     [property: JsonPropertyName("warnings")] IReadOnlyList<string> Warnings,
     [property: JsonPropertyName("processingTimeMs")] int ProcessingTimeMs,
     [property: JsonPropertyName("quality")] OcrQualityDto? Quality = null);
+
+/// <summary>
+/// The outcomes of an OCR scan (Phase 9, F-03).
+/// </summary>
+/// <remarks>
+/// It is the same closed enumeration as the label of the metric
+/// <c>api_ocr_scans_total</c>, so the persisted history and the live metric can
+/// be compared directly.
+/// </remarks>
+public static class OcrHistoryOutcomes
+{
+    public const string Success = "success";
+    public const string Unreadable = "unreadable";
+    public const string TooLarge = "too_large";
+    public const string Busy = "busy";
+    public const string Timeout = "timeout";
+    public const string Unreachable = "unreachable";
+    public const string UnsupportedMedia = "unsupported_media";
+    public const string Error = "error";
+}
+
+/// <summary>
+/// One entry of the OCR processing history of a user (Phase 9, F-03).
+/// </summary>
+/// <remarks>
+/// It is a list of <b>events</b>: it says what happened to each scan attempt, and
+/// it does NOT carry the recognised text or the extracted values. Those live in
+/// the user's record, where they belong.
+/// </remarks>
+public sealed record OcrScanHistoryItemDto(
+    [property: JsonPropertyName("scanId")] Guid ScanId,
+    [property: JsonPropertyName("scannedAtUtc")] DateTime ScannedAtUtc,
+    [property: JsonPropertyName("outcome")] string Outcome,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("processingTimeMs")] int? ProcessingTimeMs,
+    [property: JsonPropertyName("documentType")] string DocumentType,
+    [property: JsonPropertyName("qualityLevel")] string? QualityLevel,
+    [property: JsonPropertyName("documentId")] Guid? DocumentId,
+    [property: JsonPropertyName("errorMessage")] string? ErrorMessage);

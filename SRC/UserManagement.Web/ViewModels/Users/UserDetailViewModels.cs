@@ -12,6 +12,13 @@ public class UserDetailViewModel
     public string? ErrorMessage { get; set; }
     public string? ReturnUrl { get; set; }
 
+    /// <summary>
+    /// The OCR processing history of the user (Phase 9, F-03). Null when it could
+    /// not be loaded - the history is a convenience, never a precondition of the
+    /// page.
+    /// </summary>
+    public OcrHistoryViewModel? OcrHistory { get; set; }
+
     /// <summary>User has 3 documents already (one of each type) when this is true.</summary>
     public bool HasAllDocumentTypes => User is not null && User.IdentityDocuments.Count >= 3;
 
