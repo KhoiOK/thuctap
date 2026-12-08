@@ -527,8 +527,8 @@ enough, a sharded database is cost without benefit.
 
 | Decision | Count | Which |
 |---|---|---|
-| Already implemented | **15** | the OCR preview/confirm flow, the soft delete + restore, the audit log, the rate limiting, the metrics, the health probes, the correlation id, the idempotency, the file-storage reconciliation, the role model, the upload guard, the Docker images, the CI pipeline, the **retention policy** (F-07) and the **alerting rules** (F-05) |
-| **To implement** | **4** | F-01 the edit history, F-02 the image-quality warning, F-03 the OCR history, F-04 the statistics dashboard — each with a design, the step table, the cost and the value in `docs/PHASE-9-FEATURE-ROADMAP.md` |
+| Already implemented | **16** | the OCR preview/confirm flow, the soft delete + restore, the audit log, the rate limiting, the metrics, the health probes, the correlation id, the idempotency, the file-storage reconciliation, the role model, the upload guard, the Docker images, the CI pipeline, the **retention policy** (F-07), the **alerting rules** (F-05) and the **image-quality warning** (F-02) |
+| **To implement** | **3** | F-01 the edit history, F-03 the OCR history, F-04 the statistics dashboard — each with a design, the step table, the cost and the value in `docs/PHASE-9-FEATURE-ROADMAP.md` |
 | **Deferred** | **4** | F-08 the export with authorisation, F-09 the bulk import, the multi-tenancy, and one more — each with the reason it is valid but not now |
 | **Rejected** | **2** | the real-time dashboard (the WebSocket push), the message queue for the OCR |
 
@@ -619,6 +619,71 @@ same check as the validator, in the .NET suite, so `dotnet test` alone catches
 a broken rule; plus the runtime properties the static validator cannot know:
 that the business counter really excludes the scrapes, and that the memory
 ratio really stays between 0 and 1.
+
+### 9.3 F-02 — the image-quality warning ✅ implemented
+
+The upload guard rejects what is *technically* unusable — a file that is too
+big, a decompression bomb, a format the decoder does not understand. But a
+photo that is **blurry, dark, glared or taken from too far** passes every
+technical check and produces garbage. The administrator found out only when the
+extracted fields were empty: after the wait, with no explanation of *why*.
+
+The quality of the photo is now measured **before** the OCR, and returned next
+to the result.
+
+| The component | How it is computed | What it catches |
+|---|---|---|
+| **Sharpness** | the variance of the Laplacian of a downscaled grayscale copy | a blurred photo (the camera moved, or the focus was wrong) |
+| **Brightness** | the mean of the grayscale histogram | a photo that is too dark or blown out |
+| **Contrast** | the standard deviation of the grayscale histogram | a flat, washed-out photo |
+| **Coverage** | the area of the card relative to the frame | a card that fills only a corner of the frame |
+
+**The two decisions that needed thinking.**
+
+*The coverage is not the largest region.* On a photo of a card on a desk, the
+background is by far the biggest region — taking it would report a coverage of
+~100 % for a card that fills 10 % of the frame. The card is instead found the
+way a human finds it: it is a rectangle that lies **inside** the frame, and the
+background **touches the edges**. The measurement splits the image with Otsu's
+threshold, keeps the connected components that do not touch the four edges, and
+keeps the most rectangular of them.
+
+*A failing component caps the score.* A perfectly exposed but *blurry* photo
+must not score "acceptable", because the OCR cannot read a blurred photo at
+all. The card size is exempt from the severe cap: a card that is small in the
+frame is still a card that can be read — the OCR cares about the pixels of the
+card, not about the frame.
+
+**The behaviour.** A poor photo **does not block the OCR**. The administrator
+may still be able to read the card, and refusing to scan would be worse than
+scanning badly. The warning is advisory: an unrecoverable error should be an
+error, and a quality problem should be a hint.
+
+**The unreadable photo.** The engine answers 422 when it could not read
+anything, and that answer carries the quality. It is the case that matters most
+— it is exactly when the administrator needs to know *why*. The quality travels
+with the exception and becomes an **extension of the Problem Details**, so the
+RFC 7807 shape stays intact and the browser can show the badge next to the
+"nothing could be read" message.
+
+| Piece | Where |
+|---|---|
+| The measurement | `services/paddleocr/app/quality.py` — the four components, the scoring, the four levels |
+| The call | `services/paddleocr/app/main.py` — before the engine, in the preprocessing |
+| The raw shape | `SRC/UserManagement.Api/Ocr/PaddleOcrModels.cs` |
+| The domain model | `SRC/UserManagement.Api/Ocr/OcrImageQuality.cs` — the mapping, the clamping of an unknown level |
+| The error path | `SRC/UserManagement.Api/Ocr/PaddleOcrClient.cs` — the quality out of the 422 body, `OcrProblem.cs` — the extension of the Problem Details |
+| The API | `SRC/UserManagement.Api/Services/OcrService.cs` — the scan and the preview |
+| The metric | `api_ocr_image_quality_total`, labelled by the `level` — the ratio of poor scans is a signal about the *input*, not about the code |
+| The frontend | `OcrDtos.cs`, `OcrScanViewModel.cs`, `_OcrResultPanel.cshtml` and `ocr-shared.js` — the badge and the Vietnamese messages |
+
+**The compatibility.** The `quality` is optional everywhere. An engine that
+does not report one produces a `null` quality and a scan that succeeds — the
+feature is an addition to the response, never a new requirement of the engine.
+
+**The tests** — 18 in the OCR service (`test_phase9.py`, on synthetic images:
+sharp, blurred, dark, flat and small cards), 10 in the API and 14 in the
+frontend.
 
 ---
 
@@ -944,7 +1009,7 @@ new optional fields.
 |---|---|---|---|
 | 1 | ~~**F-07 — the retention policy**~~ | 2 d | ✅ **done** — the legal obligation is now a mechanism: `RetentionService`, the background job, the preview/run endpoints, 21 tests |
 | 2 | ~~**F-05 — the alerting rules**~~ | 1 d | ✅ **done** — 10 rules, a dashboard, the monitoring stack and a validator that runs in the CI; 22 tests |
-| 3 | **F-02 — the image-quality warning** | 1.5 d | it prevents the worst OCR input from reaching the engine at all |
+| 3 | ~~**F-02 — the image-quality warning**~~ | 1.5 d | ✅ **done** — the quality is measured before the OCR and shown as an advisory badge; it never blocks a scan |
 | 4 | **F-04 — the statistics dashboard** | 1.5 d | the metrics are already collected — a dashboard is just a view over them |
 | 5 | **F-01 — the edit history** | 1 d | the audit log already records the events; this surfaces them in the UI |
 | 6 | **F-03 — the OCR processing history** | 0.5 d | the scan records already exist |

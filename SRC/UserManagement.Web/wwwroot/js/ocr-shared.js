@@ -148,6 +148,73 @@
             '</ul></div>';
     }
 
+    /**
+     * The quality of the photo (Phase 9, F-02).
+     *
+     * It is ADVISORY: it never blocks the scan, it explains an empty result.
+     * The level is a closed enumeration, so an unknown level is shown as
+     * "none" rather than trusted.
+     */
+    var QUALITY_LABELS = {
+        good: 'Ảnh tốt',
+        acceptable: 'Ảnh chấp nhận được',
+        poor: 'Ảnh kém',
+        unusable: 'Ảnh không đọc được'
+    };
+
+    /**
+     * The Vietnamese message of each issue code. The codes come from the API
+     * as a closed enumeration; an unknown code is ignored rather than shown
+     * raw, so the user never reads a machine identifier.
+     */
+    var QUALITY_MESSAGES = {
+        blurry: 'Ảnh bị mờ, hãy chụp lại với máy ổn định hơn.',
+        'too-dark': 'Ảnh quá tối, hãy chụp ở nơi có đủ ánh sáng.',
+        overexposed: 'Ảnh bị chói sáng, hãy tránh hướng ánh sáng trực tiếp.',
+        'low-contrast': 'Ảnh có độ tương phản thấp, hãy chụp trên nền đơn sắc.',
+        'card-too-small': 'Giấy tờ chiếm quá ít diện tích ảnh, hãy chụp sát hơn.'
+    };
+
+    function qualityBadgeHtml(level) {
+        var known = Object.prototype.hasOwnProperty.call(QUALITY_LABELS, level);
+        var kind = known ? level : 'none';
+        var icon = kind === 'good'
+            ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
+            : (kind === 'acceptable'
+                ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>'
+                : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/></svg>');
+        return '<span class="ocr-quality ocr-quality-' + kind + '">' + icon +
+            '<span>' + escapeHtml(QUALITY_LABELS[level] || 'Ảnh') + '</span></span>';
+    }
+
+    /**
+     * The row of the quality badge and the issues of the photo.
+     */
+    function renderQuality(quality) {
+        if (!quality) return '';
+        var level = quality.level || 'none';
+        var score = Math.round((quality.score || 0) * 100);
+        var poor = level === 'poor' || level === 'unusable';
+        var messages = (quality.issues || []).map(function (issue) {
+            return QUALITY_MESSAGES[issue];
+        }).filter(function (message) { return !!message; });
+
+        var html = '<div class="ocr-quality-row" role="status">' +
+            qualityBadgeHtml(level) +
+            '<span class="ocr-quality-score">' + score + '%</span>';
+        if (poor) {
+            html += '<span class="ocr-quality-hint">Ảnh chưa đủ chất lượng để đọc chính xác. Vui lòng chụp lại nếu kết quả bị thiếu.</span>';
+        }
+        html += '</div>';
+
+        if (messages.length) {
+            html += '<ul class="ocr-quality-issues">' +
+                messages.map(function (m) { return '<li>' + escapeHtml(m) + '</li>'; }).join('') +
+                '</ul>';
+        }
+        return html;
+    }
+
     const PANEL_ICON =
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
         '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8h10M7 12h6"/>' +
@@ -169,16 +236,22 @@
             '<span class="ocr-panel-time">' + (opts.processingTimeMs || 0) + ' ms</span>' +
             '</div>' +
             '<ul class="ocr-field-list">' + renderFieldItems(opts.fields, opts.labels) + '</ul>' +
+            renderQuality(opts.quality) +
             renderWarnings(opts.warnings) +
             '</div>';
     }
 
     /**
      * The panel shown when there is no result yet.
+     *
+     * It accepts the quality of the photo (Phase 9, F-02): an unreadable scan is
+     * exactly the case where the user needs to know WHY, so the badge and the
+     * issues are shown next to the "nothing could be read" message.
      */
-    function renderEmptyPanel(message) {
+    function renderEmptyPanel(message, quality) {
         return '<div class="ocr-panel ocr-panel-empty" role="status">' +
             '<p class="ocr-panel-sub">' + escapeHtml(message) + '</p>' +
+            renderQuality(quality) +
             '</div>';
     }
 
@@ -208,6 +281,7 @@
         applyValue,
         renderFieldItems,
         renderWarnings,
+        renderQuality,
         renderPanel,
         renderEmptyPanel
     };

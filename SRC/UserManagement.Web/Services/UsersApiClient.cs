@@ -81,9 +81,16 @@ public interface IUsersApiClient
     /// fields (API-12). Returns <c>null</c> when the OCR service is unavailable or the
     /// images could not be read - the caller then keeps the manual entry flow.
     /// </summary>
+    /// <remarks>
+    /// When the failure carries a <b>quality</b> (Phase 9, F-02), it is returned through
+    /// <paramref name="quality"/>: an unreadable photo is exactly the case where the
+    /// administrator needs to know WHY ("the photo is blurry" instead of "nothing could
+    /// be read").
+    /// </remarks>
     Task<OcrScanResponseDto?> ScanOcrAsync(
         Guid userId, string documentType,
         IFormFile? frontImage, IFormFile? backImage,
+        OcrQualityDto? quality = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>Confirms a scan and creates the identity document from it (API-13).</summary>
@@ -97,9 +104,14 @@ public interface IUsersApiClient
     /// unavailable or the images could not be read - the caller then keeps the manual
     /// entry flow.
     /// </summary>
+    /// <remarks>
+    /// When the failure carries a <b>quality</b> (Phase 9, F-02), it is returned through
+    /// <paramref name="quality"/>.
+    /// </remarks>
     Task<OcrPreviewResponseDto?> PreviewOcrAsync(
         string documentType,
         IFormFile? frontImage, IFormFile? backImage,
+        OcrQualityDto? quality = null,
         CancellationToken cancellationToken = default);
 
     // File storage (Phase 6)
@@ -387,6 +399,7 @@ public class UsersApiClient : IUsersApiClient
     public async Task<OcrScanResponseDto?> ScanOcrAsync(
         Guid userId, string documentType,
         IFormFile? frontImage, IFormFile? backImage,
+        OcrQualityDto? quality = null,
         CancellationToken cancellationToken = default)
     {
         using var form = BuildOcrForm(documentType, frontImage, backImage);
@@ -413,6 +426,12 @@ public class UsersApiClient : IUsersApiClient
             {
                 var problem = await TryReadProblemAsync(response, cancellationToken);
                 _logger.LogWarning("OCR scan failed with status {Status}: {Title}", (int)response.StatusCode, problem?.Title);
+
+                // The quality of the photo travels with the failure (Phase 9, F-02).
+                // An unreadable photo is exactly the case where the user needs to
+                // know WHY, so it must not be dropped here.
+                quality = problem?.Quality;
+
                 return null;
             }
 
@@ -431,6 +450,7 @@ public class UsersApiClient : IUsersApiClient
     public async Task<OcrPreviewResponseDto?> PreviewOcrAsync(
         string documentType,
         IFormFile? frontImage, IFormFile? backImage,
+        OcrQualityDto? quality = null,
         CancellationToken cancellationToken = default)
     {
         using var form = BuildOcrForm(documentType, frontImage, backImage);
@@ -457,6 +477,10 @@ public class UsersApiClient : IUsersApiClient
             {
                 var problem = await TryReadProblemAsync(response, cancellationToken);
                 _logger.LogWarning("OCR preview failed with status {Status}: {Title}", (int)response.StatusCode, problem?.Title);
+
+                // The quality of the photo travels with the failure (Phase 9, F-02).
+                quality = problem?.Quality;
+
                 return null;
             }
 

@@ -869,6 +869,47 @@
     @apply mt-1.5 space-y-1 text-xs leading-relaxed text-warning-700 dark:text-warning-300/90 list-disc pl-4;
   }
 
+  /* ---------- 3b. The quality of the photo (Phase 9, F-02) ----------
+     The quality is advisory: it never blocks the scan, it explains an empty
+     result. The colours follow the same scale as the confidence badges. */
+
+  .ocr-quality-row {
+    @apply mt-4 flex flex-wrap items-center gap-2 text-xs;
+  }
+
+  .ocr-quality {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold;
+  }
+
+  .ocr-quality-good {
+    @apply bg-success-100 text-success-700 dark:bg-success-900/50 dark:text-success-300;
+  }
+
+  .ocr-quality-acceptable {
+    @apply bg-warning-100 text-warning-700 dark:bg-warning-900/50 dark:text-warning-300;
+  }
+
+  .ocr-quality-poor,
+  .ocr-quality-unusable {
+    @apply bg-danger-100 text-danger-700 dark:bg-danger-900/50 dark:text-danger-300;
+  }
+
+  .ocr-quality-none {
+    @apply bg-surface-200 text-ink-500 dark:bg-ink-900 dark:text-ink-400;
+  }
+
+  .ocr-quality-score {
+    @apply font-mono font-semibold text-ink-600 dark:text-ink-300;
+  }
+
+  .ocr-quality-hint {
+    @apply text-ink-500 dark:text-ink-400;
+  }
+
+  .ocr-quality-issues {
+    @apply mt-2 space-y-1 text-xs leading-relaxed text-ink-600 dark:text-ink-300 list-disc pl-4;
+  }
+
   /* ---------- 4. Inline badges next to form labels ---------- */
 
   .ocr-inline-badge {

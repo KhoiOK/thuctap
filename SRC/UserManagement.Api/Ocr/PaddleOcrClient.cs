@@ -20,9 +20,27 @@ public class OcrUnavailableException : Exception
 /// Raised when the OCR engine ran but could not read anything useful from the images.
 /// The API layer turns this into HTTP 400.
 /// </summary>
+/// <remarks>
+/// The exception carries the <b>quality of the photo</b> (Phase 9, F-02) when the
+/// engine reported one. That is the whole point: an unreadable photo is exactly
+/// the case where the administrator needs to know <i>why</i> - "the photo is
+/// blurry" instead of a bare "nothing could be read". Without it, the quality
+/// would only ever reach the user in the cases that already worked.
+/// </remarks>
 public class OcrUnreadableException : Exception
 {
     public OcrUnreadableException(string message) : base(message) { }
+
+    public OcrUnreadableException(string message, PaddleOcrQuality? quality) : base(message)
+    {
+        Quality = quality;
+    }
+
+    /// <summary>
+    /// The quality of the photo, when the engine reported one. Null when the
+    /// engine is older, or when it did not measure the quality.
+    /// </summary>
+    public PaddleOcrQuality? Quality { get; }
 }
 
 /// <summary>
@@ -176,8 +194,12 @@ public class PaddleOcrClient : IPaddleOcrClient
 
             if (response.StatusCode is HttpStatusCode.UnprocessableEntity or HttpStatusCode.BadRequest)
             {
+                // The engine could not read the photo. This is THE case where the
+                // quality matters most, so the body is parsed for it: the answer
+                // must say WHY the scan failed, not only that it failed.
+                var quality = TryReadQuality(body);
                 var message = TryReadError(body) ?? "Không nhận dạng được vùng chữ trên ảnh giấy tờ.";
-                throw new OcrUnreadableException(message);
+                throw new OcrUnreadableException(message, quality);
             }
 
             if (response.StatusCode == HttpStatusCode.RequestEntityTooLarge)
@@ -236,7 +258,8 @@ public class PaddleOcrClient : IPaddleOcrClient
             if (!payload.Success)
             {
                 throw new OcrUnreadableException(
-                    payload.Error ?? "Không nhận dạng được thông tin trên ảnh giấy tờ.");
+                    payload.Error ?? "Không nhận dạng được thông tin trên ảnh giấy tờ.",
+                    payload.Quality);
             }
 
             return payload;
@@ -354,6 +377,48 @@ public class PaddleOcrClient : IPaddleOcrClient
         catch (JsonException)
         {
             // Not JSON - fall through and return null.
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reads the quality of the photo out of an error body (Phase 9, F-02).
+    /// </summary>
+    /// <remarks>
+    /// The engine answers 422 with a body that carries the quality next to the
+    /// error, because an unreadable photo is exactly the case where the
+    /// administrator needs to know WHY. A body that does not carry one - an
+    /// older engine, or a proxy that rewrote the response - is not an error:
+    /// the scan simply has no quality to report.
+    /// </remarks>
+    private static PaddleOcrQuality? TryReadQuality(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+
+            if (!doc.RootElement.TryGetProperty("quality", out var quality)
+                || quality.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            return quality.Deserialize<PaddleOcrQuality>(JsonOpts);
+        }
+        catch (JsonException)
+        {
+            // Not JSON, or a shape we do not understand - the scan still works,
+            // it simply has no quality to report.
+        }
+        catch (NotSupportedException)
+        {
+            // The payload does not match the model - same conclusion.
         }
 
         return null;

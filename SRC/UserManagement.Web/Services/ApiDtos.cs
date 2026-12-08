@@ -101,6 +101,11 @@ public sealed record FileStorageQueueStatusDto(
 /// Parsed RFC 7807 Problem Details. <see cref="Errors"/> holds field-level validation
 /// errors keyed by the API's camelCase field name (e.g. "email", "phoneNumber").
 /// </summary>
+/// <param name="Quality">
+/// The quality of the scanned photo (Phase 9, F-02). It is only present on an OCR
+/// failure: an unreadable photo is exactly the case where the administrator needs
+/// to know WHY. It is null everywhere else.
+/// </param>
 public sealed record ProblemDetailsDto(
     [property: JsonPropertyName("type")] string? Type,
     [property: JsonPropertyName("title")] string? Title,
@@ -108,7 +113,8 @@ public sealed record ProblemDetailsDto(
     [property: JsonPropertyName("detail")] string? Detail,
     [property: JsonPropertyName("instance")] string? Instance,
     [property: JsonPropertyName("traceId")] string? TraceId,
-    [property: JsonPropertyName("errors")] IDictionary<string, string[]>? Errors)
+    [property: JsonPropertyName("errors")] IDictionary<string, string[]>? Errors,
+    [property: JsonPropertyName("quality")] OcrQualityDto? Quality = null)
 {
     /// <summary>
     /// Best-effort user-facing message. Falls back to a generic copy based on status code.

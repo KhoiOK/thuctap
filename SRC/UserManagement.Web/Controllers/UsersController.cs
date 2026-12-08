@@ -362,13 +362,20 @@ public class UsersController : Controller
     {
         try
         {
-            var result = await _api.PreviewOcrAsync(documentType, frontImage, backImage, cancellationToken);
+            OcrQualityDto? quality = null;
+
+            var result = await _api.PreviewOcrAsync(documentType, frontImage, backImage, quality, cancellationToken);
             if (result is null)
             {
+                // The quality of the photo (Phase 9, F-02) travels with the
+                // failure: an unreadable photo is exactly the case where the
+                // user needs to know WHY ("the photo is blurry"), not only that
+                // the scan failed.
                 return StatusCode(StatusCodes.Status400BadRequest, new
                 {
                     ok = false,
-                    message = "Không đọc được thông tin giấy tờ. Bạn vẫn có thể nhập thủ công."
+                    message = "Không đọc được thông tin giấy tờ. Bạn vẫn có thể nhập thủ công.",
+                    quality
                 });
             }
 

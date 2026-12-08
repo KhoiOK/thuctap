@@ -20,6 +20,36 @@
         "low" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M15 9l-6 6M9 9l6 6\"/></svg>",
         _ => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 16v-4M12 8h.01\"/></svg>"
     };
+
+    // ---- The quality badge (Phase 9, F-02) ----
+    //
+    // The quality is ADVISORY: it never blocks the scan. The badge tells the
+    // administrator that the photo was bad, so an empty result has an
+    // explanation instead of looking like a bug.
+    string QualityBadgeClass(string? level) => level switch
+    {
+        "good" => "ocr-quality ocr-quality-good",
+        "acceptable" => "ocr-quality ocr-quality-acceptable",
+        "poor" => "ocr-quality ocr-quality-poor",
+        "unusable" => "ocr-quality ocr-quality-unusable",
+        _ => "ocr-quality ocr-quality-none"
+    };
+
+    string QualityBadgeLabel(string? level) => level switch
+    {
+        "good" => "Ảnh tốt",
+        "acceptable" => "Ảnh chấp nhận được",
+        "poor" => "Ảnh kém",
+        "unusable" => "Ảnh không đọc được",
+        _ => "Ảnh"
+    };
+
+    string QualityBadgeIcon(string? level) => level switch
+    {
+        "good" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M20 6 9 17l-5-5\"/></svg>",
+        "acceptable" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 9v4M12 17h.01\"/><path d=\"M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z\"/></svg>",
+        _ => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M15 9l-6 6M9 9l6 6\"/></svg>"
+    };
 }
 
 @if (ocr is { HasResult: true })
@@ -38,6 +68,36 @@
             </div>
             <span class="ocr-panel-time">@ocr.ProcessingTimeMs ms</span>
         </div>
+
+        @* ---- The quality of the photo (Phase 9, F-02) ---- *@
+        @if (ocr.Quality is not null)
+        {
+            var level = ocr.Quality.Level;
+            var percent = Math.Round(ocr.Quality.Score * 100);
+            <div class="ocr-quality-row" role="status">
+                <span class="@QualityBadgeClass(level)" title="Chất lượng ảnh: @percent%">
+                    @Html.Raw(QualityBadgeIcon(level))
+                    <span>@QualityBadgeLabel(level)</span>
+                </span>
+                <span class="ocr-quality-score">@percent%</span>
+                @if (ocr.HasPoorQuality)
+                {
+                    <span class="ocr-quality-hint">
+                        Ảnh chưa đủ chất lượng để đọc chính xác. Vui lòng chụp lại nếu kết quả bị thiếu.
+                    </span>
+                }
+            </div>
+
+            @if (ocr.QualityMessages.Count > 0)
+            {
+                <ul class="ocr-quality-issues">
+                    @foreach (var message in ocr.QualityMessages)
+                    {
+                        <li>@message</li>
+                    }
+                </ul>
+            }
+        }
 
         <ul class="ocr-field-list">
             @foreach (var (name, field) in ocr.Fields)

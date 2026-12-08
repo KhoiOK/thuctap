@@ -160,13 +160,13 @@ says what it was before"*.
 | Detect the document type | ✅ **done** | the OCR service returns `documentType`; the API validates it against the declared type |
 | Check the image before the OCR | ✅ **done** | the upload guard of Phase 3: the size, the pixel count and the format are checked **before** the decode |
 | Detect the front side / the back side | ✅ **done** | the OCR service classifies the sides; `IdentityDocumentSide` |
-| Warn about a low-quality image | 🆕 **to implement** | see F-02 |
+| Warn about a low-quality image | ✅ **done** | F-02: the quality score of the photo, computed before the OCR |
 | Check the duplicate ID number | ✅ **done** | the unique index on `(documentType, documentNumber)` of Phase 2, and the 409 of BR-11 |
 | OCR processing history | 🆕 **to implement** | see F-03 |
 | Accept or reject the OCR result | ✅ **done** | BR-13: the result is a suggestion; the user must review it before it is saved |
 | Manage the retention period of the documents | 🆕 **to implement** | see F-07 |
 
-### 4.2 F-02 — The quality warning of an image 🆕
+### 4.2 F-02 — The quality warning of an image ✅ **done**
 
 **The gap.** The upload guard rejects what is *technically* unusable — a file
 that is too big, a pixel count that is a decompression bomb, a format the
@@ -232,6 +232,36 @@ unrecoverable error should be an error, and a quality problem should be a hint.
 blurry" — which the administrator can act on. It also gives the organisation a
 quality metric on the *scanning process*, which is a business number, not a
 technical one.
+
+**What was built.** The design above was implemented as follows.
+
+| The concern | The decision |
+|---|---|
+| **The measurement of the coverage** | the card is a rectangle that lies **inside** the frame, and the background (the desk, the scanner lid) **touches the edges**. Taking the *largest* region would always return the background — on a photo of a card on a desk the background is by far the biggest region. The measurement therefore splits the image with Otsu's threshold, keeps the connected components that do **not** touch the four edges of the frame, and keeps the most rectangular of them. When no such component exists, the photo *is* the card, and the coverage is 1. |
+| **The severity of an issue** | a component that fails its threshold **caps** the score: a perfectly exposed but *blurry* photo must not score "acceptable", because the OCR cannot read a blurred photo at all. The card size is **exempt** from the severe cap: a card that is small in the frame is still a card that can be read — the OCR cares about the pixels of the card, not about the frame. |
+| **The compatibility with an older engine** | the `quality` is **optional** everywhere. An engine that does not report one produces a `null` quality and a scan that succeeds. The application never *requires* the quality; it only displays it. |
+| **The unreadable photo** | the engine answers **422** when it could not read the photo, and that answer carries the quality. That is the case that matters most: it is exactly when the administrator needs to know *why*. The client used to discard the body and throw a bare exception, which would have left the feature useless in its most important moment. The quality now travels with the exception, becomes an **extension of the Problem Details** (the RFC 7807 shape stays intact), and reaches the browser with the error. |
+| **The trust of the engine** | the `level` is clamped to the known set. An unknown level would produce a badge class that does not exist in the CSS and a label that does not exist in the metrics; the application prefers to be pessimistic and treats it as `unusable`. |
+| **The PII** | the quality holds a score, a level and a list of issue codes. **Nothing** about the content of the photo is part of it, and the issue codes are a closed enumeration so the frontend can map them to a message without a lookup table that could drift. |
+| **The metric** | `api_ocr_image_quality_total`, labelled by the `level`. The label is the closed enumeration, so the metric has a bounded number of time series. The *score* is not a label: a label with a continuous value would create one time series per scan. |
+
+**The files.**
+
+| The file | The role |
+|---|---|
+| `services/paddleocr/app/quality.py` | the four measurements, the scoring and the levels |
+| `services/paddleocr/app/main.py` | the call before the engine, the `quality` in the response, the metrics |
+| `services/paddleocr/test_phase9.py` | the 18 tests of the measurement, on synthetic images |
+| `SRC/UserManagement.Api/Ocr/OcrImageQuality.cs` | the domain model and the mapping of the raw payload |
+| `SRC/UserManagement.Api/Ocr/PaddleOcrModels.cs` | the raw shape of the engine |
+| `SRC/UserManagement.Api/Services/OcrService.cs` | the mapping, the metric, both the scan and the preview |
+| `SRC/UserManagement.Api/Observability/ApiMetrics.cs` | the counter |
+| `SRC/UserManagement.Web/Services/OcrDtos.cs` | the DTO of the quality |
+| `SRC/UserManagement.Web/ViewModels/Users/OcrScanViewModel.cs` | the badge, the messages, the Vietnamese text |
+| `SRC/UserManagement.Web/Views/Documents/_OcrResultPanel.cshtml` | the badge and the list of the issues |
+| `SRC/UserManagement.Web/wwwroot/js/ocr-shared.js` | the same badge, for the two flows that render in the browser |
+| `tests/UserManagement.Api.Tests/Phase9/OcrImageQualityTests.cs` | the 10 tests of the API |
+| `tests/UserManagement.Web.Tests/ViewModel/OcrScanViewModelQualityTests.cs` | the 14 tests of the frontend |
 
 ### 4.3 F-03 — The OCR processing history 🆕
 
@@ -703,7 +733,7 @@ The nine features are not independent, and the order is driven by the
 | 3 | **F-03** The OCR history | F-02 for the quality level (optional) | 0.5 d | High | Second |
 | 4 | **F-05** The alerting rules | the metrics (done) | 1 d | High | Third ✅ |
 | 5 | **F-01** The edit history | the audit log (done) | 1 d | High | Third |
-| 6 | **F-02** The quality warning | the OCR service (done) | 1.5 d | Medium-high | Fourth |
+| 6 | **F-02** The quality warning | the OCR service (done) | 1.5 d | Medium-high | Fourth ✅ |
 | 7 | F-08 The export | — | 1.5 d | Medium | On demand |
 | 8 | F-09 The bulk import | the idempotency (done) | 3 d | Medium | On demand |
 | 9 | F-07b The dashboard of the audit | F-01, F-03 | 0.5 d | Low | Optional |
@@ -742,7 +772,7 @@ with no benefit, and it enlarges the surface that has to be kept secure.
 | ID | The feature | Section | The decision | The cost |
 |---|---|---|---|---|
 | F-01 | The edit history of a user | A | 🆕 to implement | 1 d |
-| F-02 | The quality warning of an image | B | 🆕 to implement | 1.5 d |
+| F-02 | The quality warning of an image | B | ✅ **done** | 1.5 d |
 | F-03 | The OCR processing history | B | 🆕 to implement | 0.5 d |
 | F-04 | The statistics dashboard | C | 🆕 to implement | 1.5 d |
 | F-05 | The alerting rules | D | ✅ **done** | 1 d |
@@ -772,6 +802,7 @@ the orphaned files, the counters of the OCR, and the **retention policy**).
 | The classification is based on the code, not on a guess | the audit went through the controllers, the repositories, the services and the views of the system |
 | The features that already exist are recognised as such | 13 features, each with the file that proves it |
 | The features that are missing are **designed**, not just named | F-01, F-02, F-03, F-04, F-05, F-07 each have a design, the tables of the steps, the cost and the value |
+| The features that are missing are **built** | F-02 ✅, F-05 ✅, F-07 ✅ — each with its implementation, its tests and its documentation |
 | The features that do not suit the business are rejected **with a reason** | §7 and §8 — 4 deferred, 2 rejected |
 | The order is justified | §9 — the dependency, the value, and why the retention policy comes first |
 | Nothing is claimed that the code does not support | every "already done" row points at a real file, a real method or a real metric |

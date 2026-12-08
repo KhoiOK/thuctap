@@ -7,12 +7,17 @@ namespace UserManagement.Api.DTOs.Users.IdentityDocuments;
 /// Response of API-12. Contains the normalized fields with their confidence so the
 /// frontend can auto-fill the form and show the confidence badges.
 /// </summary>
+/// <param name="Quality">
+/// The quality of the photo (Phase 9, F-02). It is null when the engine did not
+/// report one. It is advisory: it never blocks the scan.
+/// </param>
 public sealed record OcrScanResponse(
     Guid ScanId,
     DocumentType DocumentType,
     IReadOnlyDictionary<string, OcrField> Fields,
     IReadOnlyList<string> Warnings,
-    int ProcessingTimeMs);
+    int ProcessingTimeMs,
+    OcrImageQuality? Quality = null);
 
 /// <summary>
 /// Response of API-12b (OCR preview). It carries the same normalized fields as API-12
@@ -23,7 +28,8 @@ public sealed record OcrPreviewResponse(
     DocumentType DocumentType,
     IReadOnlyDictionary<string, OcrField> Fields,
     IReadOnlyList<string> Warnings,
-    int ProcessingTimeMs);
+    int ProcessingTimeMs,
+    OcrImageQuality? Quality = null);
 
 /// <summary>
 /// One field in the API-12 response. The shape is intentionally flat so the frontend

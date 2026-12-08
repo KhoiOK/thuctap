@@ -260,13 +260,14 @@
             processingTimeMs: data.processingTimeMs,
             fields: fields,
             labels: FIELD_LABELS,
-            warnings: data.warnings
+            warnings: data.warnings,
+            quality: data.quality
         });
     }
 
-    function renderEmptyPanel(message) {
+    function renderEmptyPanel(message, quality) {
         if (!panelHost) return;
-        panelHost.innerHTML = shared.renderEmptyPanel(message);
+        panelHost.innerHTML = shared.renderEmptyPanel(message, quality);
     }
 
     // =================== OCR preview ===================
@@ -345,7 +346,10 @@
                 const message = (payload && payload.message)
                     ? payload.message
                     : 'Không đọc được thông tin trên ảnh. Bạn vẫn có thể nhập thủ công.';
-                renderEmptyPanel(message);
+
+                // The quality of the photo (Phase 9, F-02) explains WHY the
+                // preview failed.
+                renderEmptyPanel(message, payload && payload.quality);
                 setStatus(message, 'error');
                 if (window.Toast) Toast.show(message, 'error');
             }

@@ -238,6 +238,22 @@ IMAGE_BYTES = REGISTRY.histogram(
     "ocr_upload_bytes",
     "Size of an uploaded image, in bytes.",
 )
+# The quality of the photos, by level (Phase 9, F-02).
+#
+# The label is the closed enumeration of the levels - "good", "acceptable",
+# "poor", "unusable" - so the metric has a bounded number of time series.
+#
+# This counter is a BUSINESS number, not a technical one: the ratio of poor
+# scans says how well the organisation photographs the cards, and it is the
+# only way to know whether the users need a better guide.
+QUALITY_SCANS = REGISTRY.counter(
+    "ocr_image_quality_total",
+    "Total number of scans, by the quality level of the photo.",
+)
+QUALITY_SCORE = REGISTRY.histogram(
+    "ocr_image_quality_score",
+    "The quality score of the scanned photos, between 0 and 1.",
+)
 
 
 class Timer:

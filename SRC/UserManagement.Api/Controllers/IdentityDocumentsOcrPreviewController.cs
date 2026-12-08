@@ -60,11 +60,9 @@ public class IdentityDocumentsOcrPreviewController : AppControllerBase
         }
         catch (OcrUnreadableException ex)
         {
-            return Problem(
-                title: "Không đọc được thông tin giấy tờ.",
-                detail: ex.Message,
-                statusCode: StatusCodes.Status400BadRequest,
-                type: "https://tools.ietf.org/html/rfc9110#section-15.5.1");
+            // The quality of the photo travels with the error (Phase 9, F-02):
+            // this is exactly the case where the administrator needs to know WHY.
+            return OcrProblem.Unreadable(ex);
         }
         catch (OcrUnavailableException ex)
         {

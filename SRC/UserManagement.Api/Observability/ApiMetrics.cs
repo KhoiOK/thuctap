@@ -102,6 +102,26 @@ public static class ApiMetrics
         "api_ocr_queue_rejections_total",
         "Total number of OCR scans refused because the engine was busy.");
 
+    /// <summary>
+    /// The number of scans, by the quality level of the photo (Phase 9, F-02).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The ratio of poor scans is a BUSINESS number, not a technical one: it
+    /// says how well the organisation photographs the identity cards, and it
+    /// is the only way to know whether the users need a better guide.
+    /// </para>
+    /// <para>
+    /// The label is the closed enumeration of the levels - "good",
+    /// "acceptable", "poor", "unusable" - so the metric has a bounded number
+    /// of time series. The score itself is not a label: a label with a
+    /// continuous value would create one time series per scan.
+    /// </para>
+    /// </remarks>
+    public static readonly Counter OcrImageQuality = Registry.Counter(
+        "api_ocr_image_quality_total",
+        "Total number of OCR scans, by the quality level of the photo.");
+
     // ---------------------------------------------------------------------------
     // The dependencies.
     // ---------------------------------------------------------------------------

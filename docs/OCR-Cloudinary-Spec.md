@@ -232,6 +232,35 @@ nhân**. Xem `docs/OCR-Performance-Benchmark.md` để biết cách chạy bench
 
 Response `422` (không đọc được gì):
 
+> **Cập nhật (Phase 9, F-02):** thêm trường `quality` — **chất lượng ảnh**, đo
+> **trước** khi chạy OCR. Trường này là **tùy chọn**: engine cũ không trả vẫn
+> chạy bình thường, `quality` chỉ là `null`. Nó **không chứa dữ liệu cá nhân** —
+> chỉ là một điểm số, một mức và danh sách mã lỗi.
+>
+> **Cấu trúc `quality`:**
+>
+> | Trường | Kiểu | Ý nghĩa |
+> |---|---|---|
+> | `score` | number (0..1) | điểm tổng hợp của 4 thành phần |
+> | `level` | string | `good` \| `acceptable` \| `poor` \| `unusable` — **enum đóng** |
+> | `issues` | string[] | `blurry` \| `too-dark` \| `overexposed` \| `low-contrast` \| `card-too-small` — **enum đóng** |
+> | `sharpness` | number (0..1) | độ nét (biến phương sai Laplacian) |
+> | `brightness` | number (0..1) | độ sáng trung bình |
+> | `contrast` | number (0..1) | độ tương phản (độ lệch chuẩn) |
+> | `coverage` | number (0..1) | tỉ lệ diện tích khung hình mà thẻ chiếm |
+>
+> `level` và `issues` là **enum đóng** một cách cố ý: `level` trở thành nhãn metric
+> và lớp CSS badge, nên tập giá trị phải hữu hạn — nếu không, mỗi lần quét sẽ tạo
+> một chuỗi thời gian metric mới.
+>
+> **Cảnh báo là advisory — ảnh kém KHÔNG chặn OCR.** Người dùng vẫn có thể tự
+> đọc thẻ khi ảnh mờ; từ chối quét còn tệ hơn quét sai. Lỗi không thể phục hồi
+> thì là lỗi; vấn đề chất lượng thì là **gợi ý**.
+>
+> **Phản hồi `422` cũng mang theo `quality`.** Đây là trường hợp quan trọng nhất:
+> khi engine không đọc được gì, quản trị viên cần biết **vì sao** ("ảnh bị mờ"),
+> chứ không chỉ biết là "không đọc được".
+
 ```json
 {
   "success": false,
@@ -239,6 +268,15 @@ Response `422` (không đọc được gì):
   "fields": {},
   "rawText": { "front": "", "back": "" },
   "processingTimeMs": 880,
+  "quality": {
+    "score": 0.19,
+    "level": "unusable",
+    "issues": ["blurry", "too-dark"],
+    "sharpness": 0.01,
+    "brightness": 0.09,
+    "contrast": 0.05,
+    "coverage": 0.11
+  },
   "error": "Không nhận dạng được vùng chữ trên ảnh mặt trước. Vui lòng chụp lại ảnh rõ nét hơn."
 }
 ```
@@ -585,9 +623,22 @@ Base URL: `https://{host}/api/v1`
     "authorityNo":  { "value": null,          "confidence": 0.71, "source": "back",  "isValid": false }
   },
   "warnings": ["Không đọc rõ 'Địa chỉ' — độ tin cậy 78%, vui lòng kiểm tra."],
+  "quality": {
+    "score": 0.88,
+    "level": "good",
+    "issues": [],
+    "sharpness": 2.4,
+    "brightness": 0.70,
+    "contrast": 0.85,
+    "coverage": 0.80
+  },
   "processingTimeMs": 1247
 }
 ```
+
+> **Cập nhật (Phase 9, F-02):** phản hồi `200` mang thêm `quality` — chất lượng
+> ảnh. Trường này là **tùy chọn** (`null` với engine cũ) và **advisory**: ảnh kém
+> không chặn quét, chỉ giải thích vì sao kết quả rỗng.
 
 **Response `400`** — OCR không đọc được gì đủ để hữu ích:
 
@@ -597,9 +648,23 @@ Base URL: `https://{host}/api/v1`
   "title": "Không đọc được thông tin giấy tờ.",
   "status": 400,
   "detail": "Không nhận dạng được vùng chữ trên ảnh mặt trước. Vui lòng chụp lại ảnh rõ nét, đủ sáng và vuông góc.",
+  "quality": {
+    "score": 0.19,
+    "level": "unusable",
+    "issues": ["blurry", "too-dark"],
+    "sharpness": 0.01,
+    "brightness": 0.09,
+    "contrast": 0.05,
+    "coverage": 0.11
+  },
   "traceId": "00-4bf92f3577b34da6a3ce929d0e0e4736-00"
 }
 ```
+
+> **Cập nhật (Phase 9, F-02):** phản hồi `400` mang `quality` làm **extension**
+> của Problem Details — shape RFC 7807 giữ nguyên, chỉ thêm trường. Đây là trường
+> hợp quan trọng nhất: khi engine không đọc được gì, quản trị viên cần biết
+> **vì sao** ("ảnh bị mờ"), chứ không chỉ biết là "không đọc được".
 
 **Status:** `200`, `400`, `404`, `413`, `415`, `503`.
 
@@ -647,9 +712,22 @@ Base URL: `https://{host}/api/v1`
     "dateOfBirth":  { "value": "1995-04-20",  "confidence": 0.93, "source": "front", "isValid": true }
   },
   "warnings": ["Không đọc rõ 'Địa chỉ' — độ tin cậy 78%, vui lòng kiểm tra."],
+  "quality": {
+    "score": 0.88,
+    "level": "good",
+    "issues": [],
+    "sharpness": 2.4,
+    "brightness": 0.70,
+    "contrast": 0.85,
+    "coverage": 0.80
+  },
   "processingTimeMs": 1247
 }
 ```
+
+> **Cập nhật (Phase 9, F-02):** phản hồi `200` mang thêm `quality` — chất lượng
+> ảnh. Trường này là **tùy chọn** (`null` với engine cũ) và **advisory**: ảnh kém
+> không chặn quét, chỉ giải thích vì sao kết quả rỗng.
 
 **Status:** `200`, `400`, `413`, `415`, `503`.
 

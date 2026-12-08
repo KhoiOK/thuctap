@@ -11,7 +11,25 @@ public sealed record OcrScanResponseDto(
     [property: JsonPropertyName("documentType")] string DocumentType,
     [property: JsonPropertyName("fields")] IReadOnlyDictionary<string, OcrFieldDto> Fields,
     [property: JsonPropertyName("warnings")] IReadOnlyList<string> Warnings,
-    [property: JsonPropertyName("processingTimeMs")] int ProcessingTimeMs);
+    [property: JsonPropertyName("processingTimeMs")] int ProcessingTimeMs,
+    [property: JsonPropertyName("quality")] OcrQualityDto? Quality = null);
+
+/// <summary>
+/// The quality of the scanned photo (Phase 9, F-02).
+/// </summary>
+/// <remarks>
+/// It is ADVISORY: it never blocks the scan. It only tells the administrator
+/// WHY a result is empty - "the photo is blurry" instead of an empty form
+/// with no explanation.
+/// </remarks>
+public sealed record OcrQualityDto(
+    [property: JsonPropertyName("score")] double Score,
+    [property: JsonPropertyName("level")] string Level,
+    [property: JsonPropertyName("issues")] IReadOnlyList<string> Issues,
+    [property: JsonPropertyName("sharpness")] double Sharpness,
+    [property: JsonPropertyName("brightness")] double Brightness,
+    [property: JsonPropertyName("contrast")] double Contrast,
+    [property: JsonPropertyName("coverage")] double Coverage);
 
 /// <summary>
 /// One extracted field. <see cref="IsValid"/> tells the frontend whether the value
@@ -47,4 +65,5 @@ public sealed record OcrPreviewResponseDto(
     [property: JsonPropertyName("documentType")] string DocumentType,
     [property: JsonPropertyName("fields")] IReadOnlyDictionary<string, OcrFieldDto> Fields,
     [property: JsonPropertyName("warnings")] IReadOnlyList<string> Warnings,
-    [property: JsonPropertyName("processingTimeMs")] int ProcessingTimeMs);
+    [property: JsonPropertyName("processingTimeMs")] int ProcessingTimeMs,
+    [property: JsonPropertyName("quality")] OcrQualityDto? Quality = null);

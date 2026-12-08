@@ -178,7 +178,8 @@
             processingTimeMs: data.processingTimeMs,
             fields: fields,
             labels: names,
-            warnings: data.warnings
+            warnings: data.warnings,
+            quality: data.quality
         });
 
         // Điền sẵn các trường đạt ngưỡng tin cậy (BR-14).
@@ -261,7 +262,10 @@
                     ? payload.message
                     : 'Không đọc được thông tin trên ảnh. Bạn vẫn có thể nhập thủ công.';
 
-                renderEmptyPanel(message);
+                // The quality of the photo (Phase 9, F-02) explains WHY the scan
+                // failed. Without it, the user would only know that nothing could
+                // be read, and would have to guess what was wrong with the photo.
+                renderEmptyPanel(message, payload && payload.quality);
                 Toast.show(message, 'error');
             }
         } catch (err) {

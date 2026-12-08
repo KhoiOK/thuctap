@@ -24,6 +24,8 @@ from starlette.concurrency import run_in_threadpool
 try:  # pragma: no cover - the import style depends on how the app is started
     from .metrics import (
         IMAGE_BYTES,
+        QUALITY_SCANS,
+        QUALITY_SCORE,
         REGISTRY,
         REQUEST_DURATION,
         REQUEST_FAILURES,
@@ -31,10 +33,13 @@ try:  # pragma: no cover - the import style depends on how the app is started
         STAGE_DURATION,
         Timer,
     )
+    from .quality import measure_quality
     from .upload_guard import MAX_UPLOAD_BYTES, UploadRejected, validate_upload
 except ImportError:  # pragma: no cover
     from app.metrics import (
         IMAGE_BYTES,
+        QUALITY_SCANS,
+        QUALITY_SCORE,
         REGISTRY,
         REQUEST_DURATION,
         REQUEST_FAILURES,
@@ -42,6 +47,7 @@ except ImportError:  # pragma: no cover
         STAGE_DURATION,
         Timer,
     )
+    from app.quality import measure_quality
     from app.upload_guard import MAX_UPLOAD_BYTES, UploadRejected, validate_upload
 
 logger = logging.getLogger("paddleocr")
@@ -137,6 +143,26 @@ class OcrField(BaseModel):
     boundingBox: Optional[List[float]] = None
 
 
+class OcrQuality(BaseModel):
+    """The quality of the photo (Phase 9, F-02).
+
+    It is ADVISORY: a poor quality never blocks the scan. The administrator
+    may still be able to read the card, and refusing to scan would be worse
+    than scanning badly.
+
+    Nothing here holds personal data: it is a score, a level and a list of
+    issue codes. The content of the image is never part of it.
+    """
+
+    score: float = 0.0
+    level: str = "unknown"
+    issues: List[str] = []
+    sharpness: float = 0.0
+    brightness: float = 0.0
+    contrast: float = 0.0
+    coverage: float = 0.0
+
+
 class OcrResponse(BaseModel):
     success: bool = True
     engine: str = ENGINE_VERSION
@@ -148,6 +174,9 @@ class OcrResponse(BaseModel):
     # only the number of milliseconds each step took.
     stageTimingsMs: Dict[str, int] = {}
     warnings: List[str] = []
+    # The quality of the photo. It is optional so that an older engine that
+    # does not report it still works.
+    quality: Optional[OcrQuality] = None
     error: Optional[str] = None
 
 
@@ -1623,6 +1652,37 @@ def _record_stage(stages: Dict[str, int], name: str, started: float) -> None:
     STAGE_DURATION.observe(elapsed_ms)
 
 
+# The messages of the quality issues. The codes are a closed enumeration, so
+# the frontend can map them to a badge - and the message is what the user
+# actually reads.
+_QUALITY_MESSAGES: Dict[str, str] = {
+    "blurry": "Ảnh bị mờ, chụp lại với máy ổn định hơn.",
+    "too-dark": "Ảnh quá tối, chụp lại ở nơi có đủ ánh sáng.",
+    "overexposed": "Ảnh bị chói sáng, tránh hướng ánh sáng trực tiếp.",
+    "low-contrast": "Ảnh có độ tương phản thấp, nên tăng ánh sáng hoặc chụp nền đơn sắc.",
+    "card-too-small": "Giấy tờ chiếm quá ít diện tích ảnh, hãy chụp sát hơn.",
+}
+
+
+def _quality_warning(quality: Any) -> str:
+    """Builds the human-readable warning of a quality measurement.
+
+    The message names the problems, so the administrator knows what to change
+    in the next attempt. It never contains anything about the CONTENT of the
+    image - only about the photo itself.
+    """
+    messages = [
+        _QUALITY_MESSAGES.get(issue, issue)
+        for issue in quality.issues
+        if issue in _QUALITY_MESSAGES
+    ]
+
+    if not messages:
+        return "Ảnh chụp chưa đạt chất lượng tốt, kết quả có thể không chính xác."
+
+    return "Chất lượng ảnh chưa tốt: " + " ".join(messages)
+
+
 async def _read_upload(upload: UploadFile, label: str) -> bytes:
     """Reads an upload, with a hard cap on its size.
 
@@ -1722,6 +1782,22 @@ async def ocr_identity_document(
         front_fields: Dict[str, OcrField] = {}
         back_fields: Dict[str, OcrField] = {}
 
+        # ---- the quality of the photo (F-02) ----
+        #
+        # The measurement happens BEFORE the OCR, on the raw bytes of the front
+        # side: it is a few milliseconds of grayscale downscale, on an image
+        # that takes seconds to OCR. It is ADVISORY - it never blocks the
+        # scan, it only explains a bad result.
+        quality_started = time.perf_counter()
+        quality = await run_in_threadpool(measure_quality, front_bytes)
+        _record_stage(stages, "qualityMs", quality_started)
+
+        # The quality of the photo is a business number: the ratio of poor
+        # scans says how well the organisation photographs the cards.
+        if quality is not None:
+            QUALITY_SCANS.increment(level=quality.level)
+            QUALITY_SCORE.observe(quality.score)
+
         # ---- the front side ----
         # The preprocessing is CPU-bound too (the denoise alone is ~200 ms), so
         # it runs in the thread pool as well. On the event loop it blocked
@@ -1818,6 +1894,14 @@ async def ocr_identity_document(
             _record_stage(stages, "normalizeMs", normalize_started)
             processing = int((time.perf_counter() - started) * 1000)
             outcome = "unreadable"
+
+            # The quality is reported even when nothing could be read - it is
+            # EXACTLY in this case that the administrator needs it: it says
+            # WHY the scan failed ("the photo is blurry") instead of leaving
+            # them with an empty form.
+            if quality is not None:
+                warnings.append(_quality_warning(quality))
+
             return JSONResponse(
                 status_code=422,
                 content={
@@ -1828,6 +1912,8 @@ async def ocr_identity_document(
                     "rawText": raw_text,
                     "processingTimeMs": processing,
                     "stageTimingsMs": stages,
+                    "warnings": warnings,
+                    "quality": quality.to_dict() if quality is not None else None,
                     "error": (
                         "Không nhận dạng được vùng chữ trên ảnh mặt trước. "
                         "Vui lòng chụp lại ảnh rõ nét hơn."
@@ -1837,6 +1923,11 @@ async def ocr_identity_document(
 
         if not front_fields:
             warnings.append("Không đọc được 'Số giấy tờ' rõ ràng.")
+
+        # The quality is reported next to the fields. It is advisory, so it
+        # only becomes a warning when the photo is really a problem.
+        if quality is not None and quality.issues:
+            warnings.append(_quality_warning(quality))
 
         _record_stage(stages, "normalizeMs", normalize_started)
 
@@ -1852,6 +1943,7 @@ async def ocr_identity_document(
                 "processingTimeMs": processing,
                 "stageTimingsMs": stages,
                 "warnings": warnings,
+                "quality": quality.to_dict() if quality is not None else None,
             },
         )
 

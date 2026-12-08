@@ -8,6 +8,7 @@ using UserManagement.Api.Entities;
 using UserManagement.Api.Exceptions;
 using UserManagement.Api.FileStorage;
 using UserManagement.Api.Ocr;
+using UserManagement.Api.Observability;
 using UserManagement.Api.Validators;
 
 namespace UserManagement.Api.Services;
@@ -169,6 +170,11 @@ public class OcrService : IOcrService
             var extracted = OcrFieldExtractor.Extract(response.Fields, response.RawText);
             var fields = _normalizer.Normalize(extracted, documentType, confidences);
 
+            // The quality of the photo (Phase 9, F-02). It is mapped here so that
+            // the rest of the application never sees the raw shape of the engine.
+            var quality = OcrImageQuality.FromEngine(response.Quality);
+            PublishQualityMetric(quality);
+
             // ---- 5. Persist the scan record ----
             var processingTimeMs = (int)(_time.GetUtcNow().UtcDateTime - startedAt).TotalMilliseconds;
             var record = new OcrExtractionResult
@@ -194,7 +200,8 @@ public class OcrService : IOcrService
                 documentType,
                 fields,
                 BuildWarnings(fields, response.Warnings),
-                processingTimeMs);
+                processingTimeMs,
+                quality);
         }
         catch (OcrUnreadableException ex)
         {
@@ -273,13 +280,18 @@ public class OcrService : IOcrService
         var extracted = OcrFieldExtractor.Extract(response.Fields, response.RawText);
         var fields = _normalizer.Normalize(extracted, documentType, confidences);
 
+        // The quality of the photo (Phase 9, F-02).
+        var quality = OcrImageQuality.FromEngine(response.Quality);
+        PublishQualityMetric(quality);
+
         var processingTimeMs = (int)(_time.GetUtcNow().UtcDateTime - startedAt).TotalMilliseconds;
 
         return new OcrPreviewResponse(
             documentType,
             fields,
             BuildWarnings(fields, response.Warnings),
-            processingTimeMs);
+            processingTimeMs,
+            quality);
     }
 
     public async Task<IdentityDocumentListItemDto> ConfirmAsync(
@@ -660,6 +672,31 @@ public class OcrService : IOcrService
         {
             _logger.LogWarning(ex, "Could not persist the failed OCR scan record {ScanId}.", scanId);
         }
+    }
+
+    /// <summary>
+    /// Publishes the quality of a scanned photo as a metric.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The ratio of poor scans is a BUSINESS number, not a technical one: it
+    /// says how well the organisation photographs the cards, and it is the
+    /// only way to know whether the users need a better guide.
+    /// </para>
+    /// <para>
+    /// The label is the closed enumeration of the levels, so the metric has a
+    /// bounded number of time series. Nothing else is recorded - the score
+    /// is a number, and the content of the photo is never a label.
+    /// </para>
+    /// </remarks>
+    private static void PublishQualityMetric(OcrImageQuality? quality)
+    {
+        if (quality is null)
+        {
+            return;
+        }
+
+        ApiMetrics.OcrImageQuality.Increment(1, ("level", quality.Level));
     }
 
     /// <summary>
