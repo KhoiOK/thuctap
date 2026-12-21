@@ -1,69 +1,104 @@
 @model LoginViewModel
 @{
-    ViewData["Title"] = "Đăng nhập";
+    ViewData["Title"] = "ÄÄƒng nháº­p";
     Layout = "_AuthLayout";
 }
 
-<div class="auth-card">
+<div class="auth-card" data-testid="login-card">
     <div class="auth-brand">
-        <span class="grid place-items-center w-12 h-12 rounded-2xl bg-brand-gradient text-white shadow-lg shadow-brand-600/25"
-              aria-hidden="true">
-            <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        <span class="auth-brand-mark" aria-hidden="true">
+            <svg class="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                  stroke-linecap="round" stroke-linejoin="round">
                 <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
                 <circle cx="9" cy="7" r="4" />
-                <path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
             </svg>
         </span>
-        <h1 class="font-display text-xl font-bold text-ink-900 dark:text-white mt-4">User Management</h1>
-        <p class="text-sm text-ink-500 dark:text-ink-400 mt-1">Đăng nhập để quản lý người dùng</p>
+        <h1 class="auth-title">User Management</h1>
+        <p class="auth-subtitle">ÄÄƒng nháº­p Ä‘á»ƒ quáº£n lÃ½ ngÆ°á»i dÃ¹ng vÃ  giáº¥y tá» tÃ¹y thÃ¢n</p>
     </div>
 
     @if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
     {
         <div class="alert alert-danger mb-5" role="alert" data-testid="login-error">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                 stroke-linecap="round" stroke-linejoin="round">
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="10" /><path d="M12 8v4M12 16h.01" />
             </svg>
             <p class="flex-1">@Model.ErrorMessage</p>
         </div>
     }
 
-    <form asp-controller="Account" asp-action="Login" method="post" novalidate data-testid="login-form">
+    <form asp-controller="Account" asp-action="Login" method="post" novalidate
+          data-testid="login-form" data-auth-form>
         @Html.AntiForgeryToken()
         <input type="hidden" asp-for="ReturnUrl" />
 
-        <div class="form-group">
-            <label asp-for="Username" class="form-label"></label>
-            <input asp-for="Username" class="form-input" autocomplete="username"
-                   autofocus required data-testid="login-username" />
-            <span asp-validation-for="Username" class="form-error"></span>
+        <div class="auth-field">
+            <label asp-for="Username" class="label"></label>
+            <div class="input-group">
+                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="8" r="4" /><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1" />
+                </svg>
+                <input asp-for="Username" class="field" autocomplete="username" autocapitalize="none"
+                       spellcheck="false" autofocus required data-testid="login-username"
+                       aria-describedby="login-username-error" />
+            </div>
+            <span asp-validation-for="Username" class="field-validation-error" id="login-username-error"></span>
         </div>
 
-        <div class="form-group">
-            <label asp-for="Password" class="form-label"></label>
-            <input asp-for="Password" type="password" class="form-input" autocomplete="current-password"
-                   required data-testid="login-password" />
-            <span asp-validation-for="Password" class="form-error"></span>
+        <div class="auth-field">
+            <label asp-for="Password" class="label"></label>
+            <div class="input-group">
+                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" />
+                </svg>
+                <input asp-for="Password" type="password" class="field"
+                       autocomplete="current-password" required data-testid="login-password"
+                       aria-describedby="login-password-error" />
+                <button type="button" class="auth-password-toggle"
+                        data-password-toggle aria-label="Hiá»‡n máº­t kháº©u" aria-pressed="false"
+                        title="Hiá»‡n / áº©n máº­t kháº©u">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-eye-open>
+                        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+                        <circle cx="12" cy="12" r="3" />
+                    </svg>
+                    <svg class="icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-eye-closed>
+                        <path d="M3 3l18 18" /><path d="M10.6 10.6a3 3 0 0 0 4.2 4.2" />
+                        <path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a17.7 17.7 0 0 1-3.2 4.1" />
+                        <path d="M6.2 6.2A17.7 17.7 0 0 0 2 12s3.5 7 10 7a10.8 10.8 0 0 0 3.4-.5" />
+                    </svg>
+                </button>
+            </div>
+            <span asp-validation-for="Password" class="field-validation-error" id="login-password-error"></span>
         </div>
 
-        <button type="submit" class="btn btn-primary w-full justify-center" data-testid="login-submit">
+        <button type="submit" class="btn btn-primary auth-submit" data-testid="login-submit" data-submit-button>
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                 stroke-linecap="round" stroke-linejoin="round">
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-submit-icon>
                 <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
                 <polyline points="10 17 15 12 10 7" /><line x1="15" y1="12" x2="3" y2="12" />
             </svg>
-            <span>Đăng nhập</span>
+            <svg class="icon hidden animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" aria-hidden="true" data-submit-spinner>
+                <path d="M21 12a9 9 0 1 1-6.2-8.6" />
+            </svg>
+            <span data-submit-label>ÄÄƒng nháº­p</span>
         </button>
     </form>
 
-    <p class="text-xs text-ink-400 dark:text-ink-500 mt-6 text-center leading-relaxed">
-        Tài khoản quản trị đầu tiên được tạo tự động khi khởi động lần đầu
-        (biến môi trường <code>Auth__BootstrapAdminPassword</code>).
+    <p class="auth-hint">
+        TÃ i khoáº£n quáº£n trá»‹ Ä‘áº§u tiÃªn Ä‘Æ°á»£c táº¡o tá»± Ä‘á»™ng khi khá»Ÿi Ä‘á»™ng láº§n Ä‘áº§u
+        (biáº¿n mÃ´i trÆ°á»ng <code>Auth__BootstrapAdminPassword</code>).
     </p>
 </div>
 
 @section Scripts {
     <partial name="_ValidationScriptsPartial" />
+    <script src="~/js/login.js" asp-append-version="true"></script>
 }

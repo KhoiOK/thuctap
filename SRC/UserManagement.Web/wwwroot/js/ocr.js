@@ -48,6 +48,11 @@
 
     let scanId = null;
     let scanning = false;
+    let activeController = null;
+
+    // A scan that is no longer relevant (the operator changed an image or
+    // edited a field) must not write its result over the newer state.
+    const SCAN_VERSION_KEY = 'umOcrScanVersion';
 
     // The progress panel: it tells the user that the scan is running.
     const progress = (window.OcrProgress && progressHost)
@@ -65,6 +70,11 @@
     }
 
     function clearScanId() {
+        // A superseded scan must never repopulate the fields after "Quét lại".
+        if (activeController) {
+            activeController.abort();
+            activeController = null;
+        }
         setScanId(null);
         panelHost.innerHTML = '';
         if (skipBtn) skipBtn.classList.add('hidden');
@@ -84,16 +94,23 @@
         return !!(input && input.files && input.files.length > 0 && input.files[0].size > 0);
     }
 
+    function validFile(input) {
+        const file = input && input.files && input.files[0];
+        if (!file) return false;
+        if (file.type && ['image/jpeg', 'image/png'].indexOf(file.type) === -1) return false;
+        return file.size <= 5 * 1024 * 1024;
+    }
+
     function updateScanButton() {
         if (scanning) return;
 
         const needBack = !isPassport();
-        const ready = hasFile(frontInput) && (!needBack || hasFile(backInput));
+        const ready = validFile(frontInput) && (!needBack || validFile(backInput));
 
         scanBtn.disabled = !ready;
         scanBtn.title = ready
             ? 'Quét tự động thông tin từ ảnh đã chọn'
-            : 'Vui lòng chọn đủ ảnh mặt trước và mặt sau';
+            : 'Vui lòng chọn ảnh JPG/PNG dưới 5 MB (mặt trước và mặt sau nếu không phải passport)';
     }
 
     function setScanning(state) {
@@ -133,7 +150,7 @@
 
     function applyFieldValue(formFieldName, value) {
         const input = document.querySelector('[name="' + formFieldName + '"]');
-        if (!input) return;
+        if (!input || input.dataset.ocrUserEdited === 'true') return;
 
         if (shared) {
             shared.applyValue(input, value);
@@ -219,6 +236,10 @@
 
     async function runScan() {
         if (scanning) return;
+        if (!validFile(frontInput) || (!isPassport() && !validFile(backInput))) {
+            Toast.show('Vui lòng chọn ảnh JPG hoặc PNG, dung lượng tối đa 5 MB.', 'error');
+            return;
+        }
 
         const form = scanBtn.closest('form');
         if (!form) return;
@@ -236,13 +257,17 @@
         setScanning(true);
         if (progress) progress.start('upload', 'Đang tải ảnh lên máy chủ…');
 
+        const controller = new AbortController();
+        activeController = controller;
+
         try {
             // Gọi MVC endpoint (proxy sang API-12) để giữ anti-forgery token.
             const response = await fetch(scanUrl(), {
                 method: 'POST',
                 body: data,
                 headers: { 'RequestVerificationToken': getAntiForgeryToken() },
-                credentials: 'same-origin'
+                credentials: 'same-origin',
+                signal: controller.signal
             });
 
             // The images are on the server now; the OCR engine reads them.
@@ -251,12 +276,14 @@
             const payload = await response.json().catch(function () { return null; });
 
             if (response.ok && payload && payload.ok) {
+                if (controller.signal.aborted) return;
                 if (progress) progress.step('result', 'Đã đọc xong, đang đối chiếu…');
                 setScanId(payload.data.scanId);
                 renderPanel(payload.data);
                 if (skipBtn) skipBtn.classList.remove('hidden');
                 Toast.show('Đã quét xong. Vui lòng kiểm tra thông tin trước khi lưu.', 'success');
             } else {
+                if (controller.signal.aborted) return;
                 clearScanId();
                 const message = (payload && payload.message)
                     ? payload.message
@@ -269,10 +296,12 @@
                 Toast.show(message, 'error');
             }
         } catch (err) {
+            if (err && err.name === 'AbortError') return;
             clearScanId();
             renderEmptyPanel('Không thể kết nối tới máy chủ. Bạn vẫn có thể nhập thủ công.');
             Toast.show('Không thể kết nối tới máy chủ. Vui lòng thử lại.', 'error');
         } finally {
+            if (activeController === controller) activeController = null;
             setScanning(false);
             updateScanButton();
             if (progress) progress.stop();
@@ -303,11 +332,23 @@
         });
     }
 
+    document.querySelectorAll('[data-ocr-field]').forEach(function (input) {
+        input.addEventListener('input', function () {
+            input.dataset.ocrUserEdited = 'true';
+        });
+    });
+
     document.querySelectorAll('input[type="file"]').forEach(function (input) {
         input.addEventListener('change', function () {
-            // Đổi ảnh thì kết quả quét cũ không còn đúng.
+            // Đổi ảnh thì kết quả quét cũ không còn đúng. Xoá các giá trị đã
+            // điền sẵn để người dùng không lưu nhầm dữ liệu của ảnh cũ.
             if (scanId) {
                 clearScanId();
+                Object.keys(FIELD_MAP).forEach(function (key) {
+                    const field = document.querySelector('[name="' + FIELD_MAP[key] + '"]');
+                    if (field && field.dataset.ocrUserEdited !== 'true') field.value = '';
+                    if (field) delete field.dataset.ocrUserEdited;
+                });
             }
             updateScanButton();
         });

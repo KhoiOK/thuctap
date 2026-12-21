@@ -7,7 +7,9 @@
    - The check is DEBOUNCED: a request goes out only after the operator stopped
      typing for a moment.
    - The check is CANCELLED: an outdated request is aborted when a new one
-     starts, so the server is never asked to answer a value nobody cares about.
+     starts for the SAME field, so the server is never asked to answer a value
+     nobody cares about. Email and phone are independent and never cancel each
+     other.
    - The check is a PRE-CHECK, not a guarantee: the unique index of the
      database is the authority. Two operators can still race each other, and
      the API answers 409 in that case.
@@ -36,12 +38,17 @@
         const endpoint = form.dataset.duplicateCheck;
         if (!endpoint) return;
 
-        const emailInput = form.querySelector('input[name="Email"]');
-        const phoneInput = form.querySelector('input[name="PhoneNumber"]');
+        const inputs = {
+            email: form.querySelector('input[name="Email"]'),
+            phoneNumber: form.querySelector('input[name="PhoneNumber"]')
+        };
         const excludeId = form.dataset.duplicateExcludeId || '';
 
-        // One controller for the whole form: a new check aborts the previous one.
-        let inflight = null;
+        // Per-field state: an email check must never abort a phone check.
+        const state = {
+            email: { controller: null, requestId: 0, debounced: null },
+            phoneNumber: { controller: null, requestId: 0, debounced: null }
+        };
 
         const messages = {
             email: form.querySelector('[data-duplicate-message="email"]'),
@@ -59,26 +66,25 @@
             host.classList.toggle('dark:text-ink-500', !text);
         }
 
-        function clearMessages() {
-            setMessage('email', '', null);
-            setMessage('phoneNumber', '', null);
-        }
-
         async function check(field, value) {
             const trimmed = (value || '').trim();
+            const own = state[field];
+            if (!own) return;
+
             if (trimmed.length < MIN_LENGTH) {
                 setMessage(field, '', null);
                 return;
             }
 
-            // The previous check is not needed any more.
-            if (inflight) {
-                inflight.abort();
-                inflight = null;
+            // Only the previous check of THIS field is obsolete.
+            if (own.controller) {
+                own.controller.abort();
+                own.controller = null;
             }
 
+            const requestId = ++own.requestId;
             const controller = new AbortController();
-            inflight = controller;
+            own.controller = controller;
 
             const url = new URL(endpoint, window.location.origin);
             url.searchParams.set(field, trimmed);
@@ -97,6 +103,10 @@
                 const payload = await response.json();
                 if (!payload || payload.ok !== true) return;
 
+                // A slow answer of an older value must not overwrite the
+                // message of the current value.
+                if (requestId !== own.requestId) return;
+
                 if (payload.duplicate === true && payload.field === field) {
                     setMessage(field, payload.message || 'Giá trị này đã tồn tại.', 'warning');
                 } else {
@@ -109,34 +119,38 @@
                 // still work, so nothing is shown.
                 setMessage(field, '', null);
             } finally {
-                if (inflight === controller) inflight = null;
+                if (own.controller === controller) own.controller = null;
             }
         }
 
-        const debouncedCheck = debounce((field, value) => check(field, value), DEBOUNCE_MS);
+        Object.keys(inputs).forEach(function (field) {
+            const input = inputs[field];
+            if (!input) return;
 
-        if (emailInput) {
-            emailInput.addEventListener('input', function () {
-                debouncedCheck('email', emailInput.value);
+            state[field].debounced = debounce(function (value) {
+                check(field, value);
+            }, DEBOUNCE_MS);
+
+            // Clear a stale warning as soon as the operator edits the field.
+            input.addEventListener('input', function () {
+                setMessage(field, '', null);
+                state[field].debounced(input.value);
             });
-        }
-
-        if (phoneInput) {
-            phoneInput.addEventListener('input', function () {
-                debouncedCheck('phoneNumber', phoneInput.value);
-            });
-        }
-
-        // When the operator edits a field that was flagged, the warning about
-        // the other field is no longer trustworthy.
-        form.addEventListener('input', function (e) {
-            if (e.target === emailInput) setMessage('email', '', null);
-            if (e.target === phoneInput) setMessage('phoneNumber', '', null);
         });
 
         // The messages are cleared when the form is submitted: the server has
         // the last word anyway.
-        form.addEventListener('submit', clearMessages);
+        form.addEventListener('submit', function () {
+            Object.keys(state).forEach(function (field) {
+                const own = state[field];
+                own.requestId++;
+                if (own.controller) {
+                    own.controller.abort();
+                    own.controller = null;
+                }
+                setMessage(field, '', null);
+            });
+        });
     }
 
     forms.forEach(wire);

@@ -70,6 +70,7 @@
 
     let mode = (modeInput && modeInput.value) ? modeInput.value : 'manual';
     let scanning = false;
+    let activeController = null;
 
     // The progress panel: it tells the user that the scan is running.
     const progress = (window.OcrProgress && progressHost)
@@ -305,12 +306,17 @@
         setStatus('Đang nhận diện thông tin trên ảnh…');
         if (progress) progress.start('upload', 'Đang tải ảnh lên máy chủ…');
 
+        if (activeController) activeController.abort();
+        const controller = new AbortController();
+        activeController = controller;
+
         try {
             const response = await fetch(previewUrl, {
                 method: 'POST',
                 body: data,
                 headers: { 'RequestVerificationToken': getAntiForgeryToken() },
-                credentials: 'same-origin'
+                credentials: 'same-origin',
+                signal: controller.signal
             });
 
             // The images are on the server now; the OCR engine reads them.
@@ -319,6 +325,7 @@
             const payload = await response.json().catch(function () { return null; });
 
             if (response.ok && payload && payload.ok) {
+                if (controller.signal.aborted) return;
                 if (progress) progress.step('result', 'Đã đọc xong, đang đối chiếu…');
                 renderPanel(payload.data);
 
@@ -343,6 +350,7 @@
                     Toast.show('Đã nhận diện xong. Vui lòng kiểm tra thông tin trước khi tạo User.', 'success');
                 }
             } else {
+                if (controller.signal.aborted) return;
                 const message = (payload && payload.message)
                     ? payload.message
                     : 'Không đọc được thông tin trên ảnh. Bạn vẫn có thể nhập thủ công.';
@@ -354,10 +362,12 @@
                 if (window.Toast) Toast.show(message, 'error');
             }
         } catch (err) {
+            if (err && err.name === 'AbortError') return;
             renderEmptyPanel('Không thể kết nối tới máy chủ. Bạn vẫn có thể nhập thủ công.');
             setStatus('Không thể kết nối tới máy chủ. Vui lòng thử lại.', 'error');
             if (window.Toast) Toast.show('Không thể kết nối tới máy chủ. Vui lòng thử lại.', 'error');
         } finally {
+            if (activeController === controller) activeController = null;
             setScanning(false);
             updatePreviewButton();
             if (progress) progress.stop();
@@ -380,6 +390,10 @@
         if (!input) return;
 
         input.addEventListener('change', function () {
+            if (activeController) {
+                activeController.abort();
+                activeController = null;
+            }
             // Ảnh đổi thì kết quả cũ không còn đúng.
             if (panelHost) panelHost.innerHTML = '';
             setStatus('');

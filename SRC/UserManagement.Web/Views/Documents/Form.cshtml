@@ -317,31 +317,53 @@
                 syncBack();
             }
 
-            // 2) Local image preview before upload.
+            // 2) Local image preview before upload. `data-preview-for` on the
+            // <img> is the single source of truth; no separate target attribute
+            // on the input is needed.
             document.querySelectorAll('input[type="file"][data-preview-for]').forEach(input => {
                 const preview = document.querySelector(`[data-preview-for="${input.name}"]`);
                 if (!preview) return;
                 input.addEventListener('change', () => {
                     const file = input.files && input.files[0];
+                    if (preview.dataset.objectUrl) {
+                        URL.revokeObjectURL(preview.dataset.objectUrl);
+                        delete preview.dataset.objectUrl;
+                    }
                     if (!file) { preview.classList.add('hidden'); return; }
-                    if (preview.dataset.objectUrl) URL.revokeObjectURL(preview.dataset.objectUrl);
                     const url = URL.createObjectURL(file);
                     preview.dataset.objectUrl = url;
                     preview.src = url;
                     preview.classList.remove('hidden');
                 });
+                window.addEventListener('pagehide', () => {
+                    if (preview.dataset.objectUrl) URL.revokeObjectURL(preview.dataset.objectUrl);
+                });
             });
 
-            // 3) Client-side file-size guard (server validates too).
+            // 3) Client-side guard: accepted types and maximum size. The server
+            // validates both too; this only avoids a pointless upload.
             const MAX_BYTES = 5 * 1024 * 1024;
+            const ACCEPTED = ['image/jpeg', 'image/png'];
             document.querySelectorAll('input[type="file"]').forEach(input => {
                 input.addEventListener('change', () => {
                     const file = input.files && input.files[0];
-                    if (file && file.size > MAX_BYTES) {
-                        Toast.show(`"${file.name}" vượt quá 5 MB. Vui lòng chọn ảnh nhỏ hơn.`, 'error');
-                        input.value = '';
-                        const preview = document.querySelector(`[data-preview-for="${input.name}"]`);
-                        if (preview) preview.classList.add('hidden');
+                    if (!file) return;
+                    let reason = null;
+                    if (ACCEPTED.indexOf(file.type) === -1) {
+                        reason = `"${file.name}" không đúng định dạng. Chỉ nhận JPG hoặc PNG.`;
+                    } else if (file.size > MAX_BYTES) {
+                        reason = `"${file.name}" vượt quá 5 MB. Vui lòng chọn ảnh nhỏ hơn.`;
+                    }
+                    if (!reason) return;
+                    Toast.show(reason, 'error');
+                    input.value = '';
+                    const preview = document.querySelector(`[data-preview-for="${input.name}"]`);
+                    if (preview) {
+                        if (preview.dataset.objectUrl) {
+                            URL.revokeObjectURL(preview.dataset.objectUrl);
+                            delete preview.dataset.objectUrl;
+                        }
+                        preview.classList.add('hidden');
                     }
                 });
             });
