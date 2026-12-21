@@ -1,4 +1,4 @@
-﻿using FluentAssertions;
+using FluentAssertions;
 using MongoDB.Driver;
 using UserManagement.Api.Data.Mongo.Documents;
 using UserManagement.Api.Entities;

@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 //  User Management — site behaviour
 //  Theme · sidebar · toasts · confirm modal · lightbox · form lock
 //  · inline validation · responsive table

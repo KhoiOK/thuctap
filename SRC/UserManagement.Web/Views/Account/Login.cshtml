@@ -1,6 +1,6 @@
 @model LoginViewModel
 @{
-    ViewData["Title"] = "ÄÄƒng nháº­p";
+    ViewData["Title"] = "Đăng nhập";
     Layout = "_AuthLayout";
 }
 
@@ -16,7 +16,7 @@
             </svg>
         </span>
         <h1 class="auth-title">User Management</h1>
-        <p class="auth-subtitle">ÄÄƒng nháº­p Ä‘á»ƒ quáº£n lÃ½ ngÆ°á»i dÃ¹ng vÃ  giáº¥y tá» tÃ¹y thÃ¢n</p>
+        <p class="auth-subtitle">Đăng nhập để quản lý người dùng và giấy tờ tùy thân</p>
     </div>
 
     @if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
@@ -60,8 +60,8 @@
                        autocomplete="current-password" required data-testid="login-password"
                        aria-describedby="login-password-error" />
                 <button type="button" class="auth-password-toggle"
-                        data-password-toggle aria-label="Hiá»‡n máº­t kháº©u" aria-pressed="false"
-                        title="Hiá»‡n / áº©n máº­t kháº©u">
+                        data-password-toggle aria-label="Hiện mật khẩu" aria-pressed="false"
+                        title="Hiện / ẩn mật khẩu">
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-eye-open>
                         <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
@@ -88,13 +88,13 @@
                  stroke-width="2" stroke-linecap="round" aria-hidden="true" data-submit-spinner>
                 <path d="M21 12a9 9 0 1 1-6.2-8.6" />
             </svg>
-            <span data-submit-label>ÄÄƒng nháº­p</span>
+            <span data-submit-label>Đăng nhập</span>
         </button>
     </form>
 
     <p class="auth-hint">
-        TÃ i khoáº£n quáº£n trá»‹ Ä‘áº§u tiÃªn Ä‘Æ°á»£c táº¡o tá»± Ä‘á»™ng khi khá»Ÿi Ä‘á»™ng láº§n Ä‘áº§u
-        (biáº¿n mÃ´i trÆ°á»ng <code>Auth__BootstrapAdminPassword</code>).
+        Tài khoản quản trị đầu tiên được tạo tự động khi khởi động lần đầu
+        (biến môi trường <code>Auth__BootstrapAdminPassword</code>).
     </p>
 </div>
 
