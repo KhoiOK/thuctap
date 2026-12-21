@@ -55,8 +55,12 @@ RUN mkdir -p SRC/UserManagement.Api SRC/UserManagement.Web \
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
-# The packages are restored in the previous stage, so the layer cache is reused.
+# The packages AND the generated assets (obj/project.assets.json, nuget.g.props,
+# ...) are restored in the previous stage. Only copying ~/.nuget/packages is not
+# enough: --no-restore in the publish stage still needs the assets file, and a
+# root .dockerignore correctly excludes obj/ from the build context.
 COPY --from=restore /root/.nuget/packages /root/.nuget/packages
+COPY --from=restore /src/SRC/UserManagement.Api/obj /src/SRC/UserManagement.Api/obj
 
 COPY SRC/UserManagement.Api/ SRC/UserManagement.Api/
 COPY SRC/UserManagement.Web/ SRC/UserManagement.Web/

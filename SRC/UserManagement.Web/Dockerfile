@@ -47,6 +47,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 COPY --from=restore /root/.nuget/packages /root/.nuget/packages
+COPY --from=restore /src/SRC/UserManagement.Web/obj /src/SRC/UserManagement.Web/obj
 
 COPY SRC/UserManagement.Web/ SRC/UserManagement.Web/
 COPY SRC/UserManagement.Api/ SRC/UserManagement.Api/

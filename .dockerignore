@@ -1,0 +1,51 @@
+# Docker build context = REPOSITORY ROOT
+
+The API and Web Dockerfiles deliberately build from the repository root (`context: .`) because each
+project directory must be visible to the other during restore/build. Do not set the context to
+`SRC/UserManagement.Api` or `SRC/UserManagement.Web`.
+
+Rules below are written relative to the repository root. `SRC/`, `services/` and `UserManagement.slnx`
+are build inputs and must never be ignored.
+
+# Git and local IDE state
+.git/
+.gitignore
+.vs/
+.vscode/
+.idea/
+**/*.user
+**/*.suo
+**/*.userprefs
+
+# Build output - stale Windows obj/ breaks Linux restore
+**/bin/
+**/obj/
+**/TestResults/
+**/coverage*.xml
+**/coverage*.json
+**/*.trx
+**/*.coverage
+
+# Local secrets and environment files
+**/appsettings.*.local.json
+**/secrets.json
+.env
+.env.*
+!.env.example
+
+# Logs and local artefacts
+**/*.log
+logs/
+TestResults/
+
+# OCR model cache is baked by the Dockerfile; it is not a build input
+services/paddleocr/.paddlex/
+services/paddleocr/__pycache__/
+services/paddleocr/*.pyc
+services/paddleocr/*.pyo
+services/paddleocr/.pytest_cache/
+services/paddleocr/.venv/
+services/paddleocr/venv/
+
+# Generated upload/data directories
+AppData/
